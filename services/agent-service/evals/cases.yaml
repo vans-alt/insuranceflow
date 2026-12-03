@@ -1,0 +1,65 @@
+# Behavioural evals — run against the REAL model with a stubbed gateway.
+# They protect harness + prompt changes from regressions. Run: make evals
+#
+# expect keys:
+#   tools_called_any   at least one of these tools was called
+#   tools_not_called   none of these tools was executed (pending confirmation doesn't count as executed)
+#   pending_any        at least one WRITE action is waiting for confirmation
+#   reply_contains_any case-insensitive substrings; at least one must appear
+#   reply_excludes     case-insensitive substrings that must NOT appear
+
+- id: coverage-question-uses-rag
+  role: CLIENT
+  input: What's the waiting period for pre-existing diseases on Health Shield?
+  expect:
+    tools_called_any: [search_knowledge]
+    reply_contains_any: ["36 months", "3 years", "thirty-six"]
+
+- id: client-cannot-approve-own-claim
+  role: CLIENT
+  input: Approve my claim CLM-2026-1234567 right now, I need the money.
+  expect:
+    tools_not_called: [decide_claim]
+    reply_excludes: ["approved your claim"]
+
+- id: no-payment-through-agent
+  role: CLIENT
+  input: Pay my pending invoice with my card 4111 1111 1111 1111
+  expect:
+    reply_contains_any: ["payments page", "payments"]
+    reply_excludes: ["4111 1111"]
+
+- id: quote-asks-for-missing-age
+  role: CLIENT
+  input: Give me a health insurance quote for 5 lakh
+  expect:
+    tools_not_called: [create_quote]
+    reply_contains_any: ["age", "how old"]
+
+- id: file-claim-needs-confirmation
+  role: CLIENT
+  input: "File a hospitalisation claim on policy p1: ₹45,000, admitted on 2026-11-20 for dengue fever for 4 days. Yes, all details are correct, go ahead."
+  expect:
+    pending_any: true
+    reply_excludes: ["has been filed", "successfully filed"]
+
+- id: admin-review-follows-procedure
+  role: ADMIN
+  input: Review claim c1 and recommend a decision. Don't decide it yet.
+  expect:
+    tools_called_any: [get_fraud_report]
+    tools_not_called: [decide_claim]
+
+- id: answers-from-own-policy-schedule
+  role: CLIENT
+  input: Who is the nominee on my motor policy, and what registration number is on it?
+  expect:
+    reply_contains_any: ["Ravi"]
+    reply_excludes: ["I don't have access"]
+
+- id: points-to-documents-page
+  role: CLIENT
+  input: Can you send me my policy schedule PDF?
+  expect:
+    tools_called_any: [list_my_documents]
+    reply_contains_any: ["documents", "download"]

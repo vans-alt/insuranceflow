@@ -1,0 +1,4 @@
+$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineEndpoint.schema.json
+name: insureflow-gptoss          # overridden by --name in deploy_llm.sh
+auth_mode: key
+public_network_access: enabled   # production: private endpoint + VNet

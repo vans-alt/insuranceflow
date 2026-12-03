@@ -1,0 +1,60 @@
+# Production overlay for the Azure VM (used by infra/azure/deploy_vm.sh):
+#   docker compose -f docker-compose.yml -f infra/azure/docker-compose.azure.yml up -d --build
+#
+# Differences from local dev:
+#   • only Caddy is published (80/443, automatic HTTPS for the VM's Azure DNS name); databases, broker,
+#     gateway and admin UIs are reachable only on the private Docker network
+#   • documents go to a real Azure Storage account (AZURE_STORAGE_CONNECTION_STRING in .env); Azurite is off
+#   • the agent talks to gpt-oss-20b on the Azure ML endpoint (LLM_* in .env)
+# Needs Docker Compose ≥ 2.24.4 for !reset / !override (installed by cloud-init).
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?set SITE_ADDRESS in .env}
+    volumes:
+      - ./infra/azure/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [frontend]
+
+  frontend:
+    ports: !reset []
+  api-gateway:
+    ports: !reset []
+    environment:
+      CORS_ORIGIN: https://${SITE_ADDRESS}
+  rabbitmq:
+    ports: !reset []
+  postgres:
+    ports: !reset []
+  mysql:
+    ports: !reset []
+  mongo:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  cassandra:
+    ports: !reset []
+  neo4j:
+    ports: !reset []
+  qdrant:
+    ports: !reset []
+
+  azurite:
+    profiles: ["local-only"] # not started on Azure
+    ports: !reset []
+
+  document-service:
+    environment:
+      AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:?set AZURE_STORAGE_CONNECTION_STRING in .env}
+    depends_on: !override
+      rabbitmq: { condition: service_healthy }
+      document-db-init: { condition: service_completed_successfully }
+
+volumes:
+  caddy-data:
+  caddy-config:

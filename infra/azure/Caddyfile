@@ -1,0 +1,12 @@
+# Automatic HTTPS (Let's Encrypt) for the VM's Azure DNS name, e.g. insureflow-demo01.centralindia.cloudapp.azure.com
+{$SITE_ADDRESS} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+	# The frontend's nginx serves the SPA and proxies /api/* to the API gateway.
+	reverse_proxy frontend:80
+}

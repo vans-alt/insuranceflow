@@ -1,0 +1,21 @@
+$schema: https://azuremlschemas.azureedge.net/latest/managedOnlineDeployment.schema.json
+name: gptoss20b
+endpoint_name: insureflow-gptoss                                   # overridden by --endpoint-name
+model: azureml://registries/azureml-openai-oss/models/gpt-oss-20b/versions/11
+# The registry model ships with its own vLLM serving environment (OpenAI-compatible /v1/chat/completions),
+# so no scoring script or environment is needed here.
+instance_type: Standard_NC24ads_A100_v4                            # overridden by --set instance_type=$AML_SKU
+instance_count: 1
+request_settings:
+  request_timeout_ms: 90000
+  max_concurrent_requests_per_instance: 16
+liveness_probe:
+  initial_delay: 900      # downloading + loading the weights takes several minutes
+  period: 30
+  timeout: 10
+  failure_threshold: 30
+readiness_probe:
+  initial_delay: 900
+  period: 30
+  timeout: 10
+  failure_threshold: 30

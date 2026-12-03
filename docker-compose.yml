@@ -1,0 +1,354 @@
+# InsureFlow — Insurance Microservices Platform
+# 11 services · 7 database engines + Blob Storage · 1 message broker · 1 AI agent (model + harness)
+#
+#   docker compose up --build
+#   Frontend  → http://localhost:3000
+#   Gateway   → http://localhost:8080/api
+#   RabbitMQ  → http://localhost:15672 (guest/guest)
+#   Neo4j     → http://localhost:7474
+
+x-node-service: &node-service
+  build:
+    context: .
+    dockerfile: infra/docker/node-service.Dockerfile
+  restart: unless-stopped
+  environment: &node-env
+    NODE_ENV: production
+    LOG_LEVEL: info
+    JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-32-chars-minimum!!}
+    RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+  depends_on: &broker-dep
+    rabbitmq:
+      condition: service_healthy
+
+services:
+  # ───────────────────────────── Infrastructure ─────────────────────────────
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  postgres: # auth_db + payment_db (separate users/databases)
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+
+  mysql: # policy_db
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpass}
+      MYSQL_DATABASE: policy_db
+      MYSQL_USER: policy_user
+      MYSQL_PASSWORD: policy_pass
+    volumes: [mysql-data:/var/lib/mysql]
+    ports: ["3306:3306"]
+    healthcheck:
+      # 127.0.0.1 forces TCP: the temporary init server (socket-only) can't pass this check
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-rootpass}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  mongo: # customer_db + notification_db
+    image: mongo:7
+    volumes: [mongo-data:/data/db]
+    ports: ["27017:27017"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      retries: 20
+
+  redis: # quote cache
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redis-data:/data]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+
+  cassandra: # claims_ks
+    image: cassandra:4.1
+    environment:
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+      CASSANDRA_CLUSTER_NAME: insureflow
+    volumes: [cassandra-data:/var/lib/cassandra]
+    ports: ["9042:9042"]
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'describe keyspaces' > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 40s
+
+  neo4j: # fraud graph
+    image: neo4j:5-community
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-insureflow123}
+      NEO4J_server_memory_heap_max__size: 512m
+    volumes: [neo4j-data:/data]
+    ports: ["7474:7474", "7687:7687"]
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p ${NEO4J_PASSWORD:-insureflow123} 'RETURN 1' || exit 1"]
+      interval: 10s
+      retries: 20
+      start_period: 20s
+
+  qdrant: # agent knowledge (vector DB)
+    image: qdrant/qdrant:v1.12.4
+    volumes: [qdrant-data:/qdrant/storage]
+    ports: ["6333:6333"]
+
+  azurite: # Azure Blob Storage emulator (document-service files). On Azure: a real storage account.
+    image: mcr.microsoft.com/azure-storage/azurite:3.33.0
+    command: ["azurite-blob", "--blobHost", "0.0.0.0", "--location", "/data", "--skipApiVersionCheck", "--loose"]
+    volumes: [azurite-data:/data]
+    ports: ["10000:10000"]
+
+  # ──────────────────────────────── Services ────────────────────────────────
+  api-gateway:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: api-gateway }
+    ports: ["8080:8080"]
+    environment:
+      <<: *node-env
+      PORT: 8080
+      CORS_ORIGIN: http://localhost:3000,http://localhost:5173
+      AUTH_URL: http://auth-service:4001
+      CUSTOMER_URL: http://customer-service:4002
+      POLICY_URL: http://policy-service:4003
+      QUOTE_URL: http://quote-service:4004
+      CLAIMS_URL: http://claims-service:4005
+      PAYMENT_URL: http://payment-service:4006
+      NOTIFICATION_URL: http://notification-service:4007
+      FRAUD_URL: http://fraud-service:4008
+      DOCUMENT_URL: http://document-service:4009
+      AGENT_URL: http://agent-service:8000
+    depends_on: {}
+
+  auth-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: auth-service }
+    environment:
+      <<: *node-env
+      PORT: 4001
+      DATABASE_URL: postgres://auth_user:auth_pass@postgres:5432/auth_db
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@insureflow.io}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin@12345}
+    depends_on:
+      <<: *broker-dep
+      postgres: { condition: service_healthy }
+
+  customer-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: customer-service }
+    environment:
+      <<: *node-env
+      PORT: 4002
+      MONGO_URL: mongodb://mongo:27017
+      MONGO_DB: customer_db
+    depends_on:
+      <<: *broker-dep
+      mongo: { condition: service_healthy }
+
+  policy-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: policy-service }
+    environment:
+      <<: *node-env
+      PORT: 4003
+      MYSQL_URL: mysql://policy_user:policy_pass@mysql:3306/policy_db
+      MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: "true" # dev only: private docker network. Use MYSQL_SSL=true in prod.
+      QUOTE_URL: http://quote-service:4004
+    depends_on:
+      <<: *broker-dep
+      mysql: { condition: service_healthy }
+
+  quote-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: quote-service }
+    environment:
+      <<: *node-env
+      PORT: 4004
+      REDIS_URL: redis://redis:6379/0
+      QUOTE_TTL_SECONDS: 1296000
+    depends_on:
+      <<: *broker-dep
+      redis: { condition: service_healthy }
+
+  claims-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: claims-service }
+    environment:
+      <<: *node-env
+      PORT: 4005
+      CASSANDRA_CONTACT_POINTS: cassandra
+      CASSANDRA_DC: datacenter1
+      CASSANDRA_KEYSPACE: claims_ks
+      POLICY_URL: http://policy-service:4003
+      # Straight-through processing: the AI may auto-APPROVE only small, clean, high-confidence claims.
+      # 0 disables it (every claim waits for a claims officer). The AI never rejects on its own.
+      AUTO_APPROVE_MAX_AMOUNT: ${AUTO_APPROVE_MAX_AMOUNT:-25000}
+      AUTO_APPROVE_MIN_CONFIDENCE: ${AUTO_APPROVE_MIN_CONFIDENCE:-0.85}
+      AUTO_APPROVE_MAX_FRAUD_SCORE: ${AUTO_APPROVE_MAX_FRAUD_SCORE:-29}
+    depends_on:
+      <<: *broker-dep
+      cassandra: { condition: service_healthy }
+
+  payment-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: payment-service }
+    environment:
+      <<: *node-env
+      PORT: 4006
+      DATABASE_URL: postgres://payment_user:payment_pass@postgres:5432/payment_db
+    depends_on:
+      <<: *broker-dep
+      postgres: { condition: service_healthy }
+
+  notification-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: notification-service }
+    environment:
+      <<: *node-env
+      PORT: 4007
+      MONGO_URL: mongodb://mongo:27017
+      MONGO_DB: notification_db
+    depends_on:
+      <<: *broker-dep
+      mongo: { condition: service_healthy }
+
+  fraud-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: fraud-service }
+    environment:
+      <<: *node-env
+      PORT: 4008
+      NEO4J_URL: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-insureflow123}
+    depends_on:
+      <<: *broker-dep
+      neo4j: { condition: service_healthy }
+
+  document-db-init: # one-shot: creates document_db/document_user if missing (idempotent), then exits
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    command: ["psql", "-h", "postgres", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-f", "/sql/document-db.sql"]
+    volumes: ["./infra/postgres/document-db.sql:/sql/document-db.sql:ro"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  document-service:
+    <<: *node-service
+    build:
+      context: .
+      dockerfile: infra/docker/node-service.Dockerfile
+      args: { SERVICE: document-service }
+    environment:
+      <<: *node-env
+      PORT: 4009
+      DATABASE_URL: postgres://document_user:document_pass@postgres:5432/document_db
+      # Azurite's well-known development account. On Azure, .env overrides this with the real account.
+      AZURE_STORAGE_CONNECTION_STRING: ${AZURE_STORAGE_CONNECTION_STRING:-DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;}
+      AZURE_STORAGE_CONTAINER: ${AZURE_STORAGE_CONTAINER:-insureflow-documents}
+      IMPORT_PREFIX: ${IMPORT_PREFIX:-}
+      IMPORT_INTERVAL_MIN: ${IMPORT_INTERVAL_MIN:-10}
+      POLICY_URL: http://policy-service:4003
+      CUSTOMER_URL: http://customer-service:4002
+      CLAIMS_URL: http://claims-service:4005
+      QUOTE_URL: http://quote-service:4004
+    depends_on:
+      <<: *broker-dep
+      document-db-init: { condition: service_completed_successfully }
+      azurite: { condition: service_started }
+
+  agent-service:
+    build: ./services/agent-service
+    restart: unless-stopped
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-dev-only-change-me-32-chars-minimum!!}
+      LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5-5}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_TIMEOUT_S: ${LLM_TIMEOUT_S:-60}
+      # gpt-oss-20b on an Azure ML managed online endpoint (see docs/deploy-azure.md)
+      LLM_AZUREML_DEPLOYMENT: ${LLM_AZUREML_DEPLOYMENT:-}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+      LLM_TOOL_MODE: ${LLM_TOOL_MODE:-auto}
+      AGENT_CONTEXT_CHAR_BUDGET: ${AGENT_CONTEXT_CHAR_BUDGET:-24000}
+      AGENT_MAX_OUTPUT_TOKENS: ${AGENT_MAX_OUTPUT_TOKENS:-1500}
+      GATEWAY_URL: http://api-gateway:8080/api
+      QDRANT_URL: http://qdrant:6333
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672
+      EMBEDDINGS_PROVIDER: ${EMBEDDINGS_PROVIDER:-fastembed}
+      SESSION_DB_PATH: /data/agent_sessions.db
+    extra_hosts: ["host.docker.internal:host-gateway"] # reach Ollama on the host (Linux; built in on Docker Desktop)
+    volumes: [agent-data:/data]
+    depends_on:
+      qdrant: { condition: service_started }
+      rabbitmq: { condition: service_healthy }
+
+  frontend:
+    build: ./frontend
+    ports: ["3000:80"]
+    depends_on: [api-gateway]
+
+volumes:
+  pg-data:
+  mysql-data:
+  mongo-data:
+  redis-data:
+  cassandra-data:
+  neo4j-data:
+  qdrant-data:
+  azurite-data:
+  agent-data:

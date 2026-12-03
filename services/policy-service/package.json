@@ -1,0 +1,11 @@
+{
+  "name": "policy-service",
+  "version": "1.0.0",
+  "private": true,
+  "main": "src/index.js",
+  "scripts": { "start": "node src/index.js" },
+  "dependencies": {
+    "@insure/common": "file:../../libs/common",
+    "mysql2": "^3.11.4"
+  }
+}

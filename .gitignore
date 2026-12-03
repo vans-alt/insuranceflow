@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.db
+.claude/settings.local.json
+infra/azure/.llm.env
+infra/azure/.secrets.env

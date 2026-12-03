@@ -1,0 +1,10 @@
+#cloud-config
+# Ubuntu 24.04 host for the InsureFlow docker-compose stack.
+package_update: true
+packages: [ca-certificates, curl]
+runcmd:
+  - curl -fsSL https://get.docker.com | sh           # Docker Engine + compose plugin (supports !reset / !override)
+  - usermod -aG docker azureuser
+  - systemctl enable --now docker
+  - sysctl -w vm.max_map_count=262144                 # Cassandra / Neo4j friendly
+  - echo 'vm.max_map_count=262144' > /etc/sysctl.d/99-insureflow.conf
