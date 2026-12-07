@@ -28,6 +28,8 @@ const {
   DOC_TYPES, VISIBILITY, docKeys, blobName, sourceHash, scheduleModel, claimLetterModel, wordingModel,
   isImportCandidate, titleFromBlobName,
   EVIDENCE_CATEGORIES, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, sniffContentType, evidenceBlobName,
+  KYC_DOCUMENT_TYPES, MAX_KYC_FILES, kycBlobName, verificationCode, verifyCode, maskName,
+  validationStatus, mergeChecks, uploadChecks, CLIENT_VALIDATION_TEXT,
 } = require('./model');
 
 const SERVICE = 'document-service';
@@ -36,6 +38,8 @@ const bus = new EventBus(SERVICE, logger);
 const policyApi = serviceClient(process.env.POLICY_URL);
 const customerApi = serviceClient(process.env.CUSTOMER_URL);
 const claimsApi = serviceClient(process.env.CLAIMS_URL);
+const VERIFY_SECRET = process.env.DOC_VERIFY_SECRET || process.env.JWT_SECRET;
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const quoteApi = serviceClient(process.env.QUOTE_URL);
 const WORDINGS_DIR = process.env.WORDINGS_DIR || path.join(__dirname, '..', 'content', 'wordings');
 const IMPORT_PREFIX = process.env.IMPORT_PREFIX || '';              // e.g. "uploads/" to import only that folder
@@ -53,7 +57,45 @@ const toDto = (r) => r && ({
   claimNumber: r.claim_number, version: r.version, sizeBytes: r.size_bytes, createdAt: r.created_at, updatedAt: r.updated_at,
   category: r.category || null, contentType: r.content_type || 'application/pdf', originalName: r.original_name || null,
   downloadPath: `/api/documents/${r.id}/download`,
+  ...(r.doc_type === DOC_TYPES.POLICY_SCHEDULE && r.policy_number ? { verificationCode: verificationCode(r.policy_number, VERIFY_SECRET) } : {}),
 });
+
+// ───────────────────────────── validation reports ─────────────────────────────
+async function saveValidation(documentId, incoming, { aiChecked = false, contentType } = {}) {
+  const { rows: [cur] } = await pool.query('SELECT checks, ai_checked FROM document_validations WHERE document_id = $1', [documentId]);
+  const checks = mergeChecks(cur?.checks || [], incoming);
+  const ai = aiChecked || Boolean(cur?.ai_checked);
+  const status = validationStatus(checks, { aiChecked: ai, contentType });
+  await pool.query(
+    `INSERT INTO document_validations (document_id, status, checks, ai_checked, updated_at) VALUES ($1,$2,$3,$4,now())
+     ON CONFLICT (document_id) DO UPDATE SET status = EXCLUDED.status, checks = EXCLUDED.checks, ai_checked = EXCLUDED.ai_checked, updated_at = now()`,
+    [documentId, status, JSON.stringify(checks), ai],
+  );
+  return status;
+}
+
+/** Attach the validation report: admins see every check, customers a plain status (never the fraud signals). */
+async function withValidation(docs, user) {
+  const ids = docs.filter((d) => d && ['CLAIM_EVIDENCE', 'KYC_DOCUMENT'].includes(d.docType)).map((d) => d.id);
+  if (!ids.length) return docs;
+  const { rows } = await pool.query('SELECT * FROM document_validations WHERE document_id = ANY($1::uuid[])', [ids]);
+  const byId = new Map(rows.map((r) => [r.document_id, r]));
+  return docs.map((d) => {
+    const v = byId.get(d.id);
+    if (!v) return d;
+    return { ...d, validation: user.role === ROLES.ADMIN
+      ? { status: v.status, checks: v.checks, aiChecked: v.ai_checked, updatedAt: v.updated_at }
+      : { status: v.status, message: CLIENT_VALIDATION_TEXT[v.status] } };
+  });
+}
+
+async function duplicatesOf(hash, excludeId) {
+  const { rows } = await pool.query(
+    `SELECT id, owner_id, claim_id, claim_number FROM documents WHERE source_hash = $1 AND id <> $2 AND doc_type IN ('CLAIM_EVIDENCE','KYC_DOCUMENT') LIMIT 5`,
+    [hash, excludeId],
+  );
+  return rows;
+}
 
 // ───────────────────────────── core: render → blob → registry → event ─────────────────────────────
 /**
@@ -129,7 +171,8 @@ async function generateSchedule(policyId, { token = systemToken(SERVICE), correl
   if (!['ACTIVE', 'CANCELLED', 'EXPIRED'].includes(policy.status)) {
     throw new AppError(409, `No schedule for a ${policy.status} policy`, 'NOT_ISSUED');
   }
-  const model = scheduleModel({ policy, customer, productName: await productName(policy.productCode) });
+  const verification = { code: verificationCode(policy.policyNumber, VERIFY_SECRET), url: `${PUBLIC_BASE_URL}/verify` };
+  const model = scheduleModel({ policy, customer, productName: await productName(policy.productCode), verification });
   return publishDocument({
     docKey: docKeys.schedule(policy.id), docType: DOC_TYPES.POLICY_SCHEDULE, visibility: VISIBILITY.PRIVATE,
     ownerId: policy.customerId, productCode: policy.productCode, policyId: policy.id, policyNumber: policy.policyNumber,
@@ -227,6 +270,17 @@ async function onEvent(evt) {
       }, model, { correlationId: evt.correlationId });
       break;
     }
+    case 'document.validated': {
+      if (!/^[0-9a-f-]{36}$/i.test(String(d.documentId || ''))) break;
+      const { rows: [doc] } = await pool.query('SELECT id, content_type, doc_type FROM documents WHERE id = $1', [d.documentId]);
+      if (!doc || !['CLAIM_EVIDENCE', 'KYC_DOCUMENT'].includes(doc.doc_type)) break;
+      const checks = (d.checks || []).filter((c) => c && c.code && ['PASS', 'WARN', 'FAIL', 'SKIP'].includes(c.status)).slice(0, 30)
+        .map((c) => ({ code: String(c.code).slice(0, 40), label: String(c.label || c.code).slice(0, 120), status: c.status,
+          detail: c.detail ? String(c.detail).slice(0, 300) : '', source: d.source || 'ai' }));
+      const status = await saveValidation(doc.id, checks, { aiChecked: true, contentType: doc.content_type });
+      logger.info('document.validation', { documentId: doc.id, status, source: d.source });
+      break;
+    }
     default:
   }
 }
@@ -238,6 +292,47 @@ const listQuery = pagination.extend({
   claimId: z.string().max(64).optional(),
   customerId: z.string().max(64).optional(), // ADMIN only
 });
+
+// ───────────── PUBLIC: verify a policy document (no login) ─────────────
+// Same answer for "unknown policy" and "wrong code" so the endpoint can't be used to discover policy numbers.
+// Returns LIVE status from policy-service, so an old PDF of a cancelled policy shows CANCELLED.
+const verifyQuery = z.object({
+  policyNumber: z.string().trim().toUpperCase().regex(/^POL-[A-Z]{2,10}-\d{4}-\d{6}$/, 'Policy numbers look like POL-HEALTH-2026-123456'),
+  code: z.string().trim().min(10).max(12),
+});
+const verifyHits = new Map();
+function verifyRateLimit(req, _res, next) {
+  const ip = (req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  const now = Date.now();
+  const e = verifyHits.get(ip) || { n: 0, reset: now + 60_000 };
+  if (now > e.reset) { e.n = 0; e.reset = now + 60_000; }
+  e.n += 1;
+  verifyHits.set(ip, e);
+  if (verifyHits.size > 10_000) verifyHits.clear();
+  if (e.n > 20) return next(new AppError(429, 'Too many checks — please wait a minute', 'RATE_LIMITED'));
+  return next();
+}
+app.get('/documents/verify', verifyRateLimit, validate(verifyQuery, 'query'), asyncHandler(async (req, res) => {
+  const { policyNumber, code } = req.query;
+  const checkedAt = new Date().toISOString();
+  if (!verifyCode(policyNumber, code, VERIFY_SECRET)) {
+    logger.info('policy.verify', { result: 'invalid' });
+    return res.json({ valid: false, checkedAt, message: 'We could not verify this policy. Check the policy number and code, or contact InsureFlow.' });
+  }
+  const token = systemToken(SERVICE);
+  const policy = await policyApi(`/policies/${encodeURIComponent(policyNumber)}`, { token }).catch(() => null);
+  if (!policy) return res.json({ valid: false, checkedAt, message: 'We could not verify this policy. Check the policy number and code, or contact InsureFlow.' });
+  const customer = await customerApi(`/customers/${encodeURIComponent(policy.customerId)}`, { token }).catch(() => null);
+  const { rows: [schedule] } = await pool.query("SELECT version, updated_at FROM documents WHERE policy_id = $1 AND doc_type = 'POLICY_SCHEDULE'", [policy.id]);
+  logger.info('policy.verify', { result: 'valid', policyNumber, status: policy.status });
+  res.json({
+    valid: true, checkedAt, policyNumber: policy.policyNumber, productCode: policy.productCode, status: policy.status,
+    inForce: policy.status === 'ACTIVE', startDate: policy.startDate, endDate: policy.endDate,
+    policyholder: maskName(customer?.fullName),
+    schedule: schedule ? { version: schedule.version, issuedAt: schedule.updated_at } : null,
+    message: policy.status === 'ACTIVE' ? 'This is a genuine InsureFlow policy and it is in force.' : `This is a genuine InsureFlow policy, but it is ${policy.status.replace(/_/g, ' ').toLowerCase()}.`,
+  });
+}));
 
 app.use('/documents', authenticate);
 
@@ -262,7 +357,7 @@ app.get('/documents', validate(listQuery, 'query'), asyncHandler(async (req, res
     [...params, limit, offset],
   );
   const { rows: [{ total }] } = await pool.query(`SELECT COUNT(*)::int AS total FROM documents ${clause}`, params);
-  res.json({ items: rows.map(toDto), total, limit, offset });
+  res.json({ items: await withValidation(rows.map(toDto), req.user), total, limit, offset });
 }));
 
 async function loadAuthorized(req) {
@@ -274,7 +369,14 @@ async function loadAuthorized(req) {
   return doc;
 }
 
-app.get('/documents/:id', asyncHandler(async (req, res) => res.json(toDto(await loadAuthorized(req)))));
+app.get('/documents/:id', asyncHandler(async (req, res) => res.json((await withValidation([toDto(await loadAuthorized(req))], req.user))[0])));
+
+// Validation report of one document (admin: all checks; owner: plain status).
+app.get('/documents/:id/validation', asyncHandler(async (req, res) => {
+  const doc = await loadAuthorized(req);
+  const [withV] = await withValidation([toDto(doc)], req.user);
+  res.json(withV.validation || { status: 'NOT_APPLICABLE' });
+}));
 
 app.get('/documents/:id/download', asyncHandler(async (req, res) => {
   const doc = await loadAuthorized(req);
@@ -328,15 +430,53 @@ app.post('/documents/claims/:claimId/evidence',
         claim.id, claim.claimNumber, name, buf.length, hash, category, contentType, String(filename).slice(0, 200)],
     );
     await pool.query('INSERT INTO document_versions (document_id, version, blob_name, source_hash) VALUES ($1,1,$2,$3)', [id, name, hash]);
+    await saveValidation(id, uploadChecks({ contentType, buf, duplicates: await duplicatesOf(hash, id), ownerId: claim.customerId, claimId: claim.id }), { contentType });
     bus.publish('document.published', {
       documentId: id, docKey: doc.doc_key, version: 1, docType: DOC_TYPES.CLAIM_EVIDENCE, title: doc.title, visibility: 'PRIVATE',
       ownerId: claim.customerId, productCode: null, policyId: claim.policyId, policyNumber: claim.policyNumber, claimId: claim.id,
       claimNumber: claim.claimNumber, sizeBytes: buf.length, contentType, category,
     }, { correlationId: req.id });
     logger.info('claim.evidence_uploaded', { claimId: claim.id, category, contentType, bytes: buf.length, by: req.user.id, actor: req.actor });
-    res.status(201).json(toDto(doc));
+    res.status(201).json((await withValidation([toDto(doc)], req.user))[0]);
   }));
 
+// ───────────── KYC identity document upload (the customer's own; PRIVATE; not indexed, no event) ─────────────
+// customer-service references the returned id in POST /customers/me/kyc; the agent's KYC verifier reads it.
+const kycQuery = z.object({
+  documentType: z.enum(Object.keys(KYC_DOCUMENT_TYPES)),
+  filename: z.string().trim().min(1).max(200).default('id-document'),
+});
+
+app.post('/documents/kyc',
+  authorize(ROLES.CLIENT),
+  express.raw({ type: () => true, limit: MAX_EVIDENCE_BYTES }),
+  validate(kycQuery, 'query'),
+  asyncHandler(async (req, res) => {
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (!buf.length) throw new AppError(400, 'Empty file', 'EMPTY_FILE');
+    const contentType = sniffContentType(buf);
+    if (!contentType) throw new AppError(415, 'Only PDF, JPEG or PNG files are accepted', 'UNSUPPORTED_FILE');
+    const ownerId = req.user.id;
+    const { rows: [{ n }] } = await pool.query('SELECT COUNT(*)::int AS n FROM documents WHERE owner_id = $1 AND doc_type = $2', [ownerId, DOC_TYPES.KYC_DOCUMENT]);
+    if (n >= MAX_KYC_FILES) throw new AppError(422, 'Too many KYC uploads — contact support', 'TOO_MANY_FILES');
+
+    const id = randomUUID();
+    const { documentType, filename } = req.query;
+    const name = kycBlobName({ ownerId, documentId: id, documentType, contentType });
+    const hash = createHash('sha256').update(buf).digest('hex');
+    await blobs.upload(name, buf, { documentId: id, docType: DOC_TYPES.KYC_DOCUMENT, category: documentType, ownerId }, contentType);
+    const { rows: [doc] } = await pool.query(
+      `INSERT INTO documents (id, doc_key, doc_type, title, visibility, owner_id, version, blob_name, size_bytes, source_hash,
+                              category, content_type, original_name)
+       VALUES ($1,$2,$3,$4,'PRIVATE',$5,1,$6,$7,$8,$9,$10,$11) RETURNING *`,
+      [id, `kyc:${id}`, DOC_TYPES.KYC_DOCUMENT, `KYC — ${KYC_DOCUMENT_TYPES[documentType]}`, ownerId, name, buf.length, hash,
+        documentType, contentType, String(filename).slice(0, 200)],
+    );
+    await pool.query('INSERT INTO document_versions (document_id, version, blob_name, source_hash) VALUES ($1,1,$2,$3)', [id, name, hash]);
+    await saveValidation(id, uploadChecks({ contentType, buf, duplicates: await duplicatesOf(hash, id), ownerId }), { contentType });
+    logger.info('kyc.document_uploaded', { documentId: id, documentType, contentType, bytes: buf.length, by: ownerId });
+    res.status(201).json((await withValidation([toDto(doc)], req.user))[0]);
+  }));
 
 const importBody = z.object({ prefix: z.string().max(500).optional() });
 app.post('/documents/import', authorize(ROLES.ADMIN), validate(importBody), asyncHandler(async (req, res) => {
@@ -360,7 +500,7 @@ app.post('/documents/policies/:policyId/regenerate', asyncHandler(async (req, re
   await migrate();
   await retry(() => blobs.ensureContainer(), { logger, label: 'blob storage' });
   await bus.connect();
-  await bus.subscribe(['policy.activated', 'policy.cancelled', 'claim.approved', 'claim.rejected'], onEvent);
+  await bus.subscribe(['policy.activated', 'policy.cancelled', 'claim.approved', 'claim.rejected', 'document.validated'], onEvent);
   start(Number(process.env.PORT) || 4009);
   const wordings = await publishWordings();
   logger.info('wordings ready', { wordings });

@@ -26,3 +26,11 @@ Consumes: `policy.activated`, `policy.cancelled`, `claim.approved`, `claim.rejec
 Env: `DATABASE_URL`, `AZURE_STORAGE_CONNECTION_STRING` *or* `AZURE_STORAGE_ACCOUNT_URL` (managed identity),
 `AZURE_STORAGE_CONTAINER`, `POLICY_URL`, `CUSTOMER_URL`, `CLAIMS_URL`, `QUOTE_URL`.
 Tests: `npm test` (pure functions + real PDF rendering, no network).
+
+## Verification and validation (ADR-0007)
+- Every policy schedule prints a verification code (`verificationCode()` = HMAC of the policy number with
+  `DOC_VERIFY_SECRET`/`JWT_SECRET`). `GET /documents/verify` is PUBLIC (mounted before `authenticate`), rate-limited,
+  returns live policy status + masked holder name, and never reveals whether a policy number exists.
+- Uploads (KYC, claim evidence) get a validation report in `document_validations`: `uploadChecks()` (file type,
+  encryption, duplicate file by `source_hash`) merged with agent checks from `document.validated`. `withValidation()`
+  attaches it to responses — admins see checks, owners only a status + message.

@@ -14,8 +14,13 @@ Naming: `<aggregate>.<past-tense-verb>`. Payloads are additive-only (never remov
 |---|---|---|---|
 | `user.registered` | auth | customer, notification | userId, email, fullName |
 | `customer.updated` | customer | fraud | customerId, phone, city |
-| `customer.kyc_updated` | customer | notification | customerId, status, note |
-| `policy.created` | policy | payment, notification | policyId, policyNumber, customerId, productCode, premium, sumInsured |
+| `customer.kyc_submitted` | customer | agent | customerId, documentType, documentId, kycHash (sha256 of "TYPE:NUMBER" — never the raw number), attempt, submittedAt, reassess? |
+| `kyc.assessed` | agent | customer | customerId, documentId, submittedAt, documentType, recommendation (VERIFY \| REVIEW \| REJECT), confidence, hardFail, summary, customerMessage, checks[{code, label, status PASS\|WARN\|FAIL\|SKIP, detail}], history{riskLevel NONE\|LOW\|MEDIUM\|HIGH, items[], counts}, model, assessedAt |
+| `document.validated` | agent | document | documentId, source (ai-kyc \| ai-claim), checks[{code, label, status PASS\|WARN\|FAIL\|SKIP, detail}] — merged with the upload-time checks into the document's validation report |
+| `customer.kyc_updated` | customer | notification | customerId, status, note, automated, override? |
+| `policy.created` | policy | payment, notification | policyId, policyNumber, customerId, productCode, premium, sumInsured — published when the application is APPROVED (automatically or by an underwriter), so the premium invoice only exists for approved applications |
+| `policy.referred` | policy | notification | policyId, policyNumber, customerId, productCode, score |
+| `policy.declined` | policy | notification | policyId, policyNumber, customerId, note |
 | `policy.activated` | policy | notification | policyId, policyNumber, customerId, startDate, endDate |
 | `policy.cancelled` | policy | payment, notification | policyId, policyNumber, customerId, reason |
 | `payment.completed` | payment | policy, notification | purpose=PREMIUM, invoiceId, policyId, policyNumber, customerId, amount, transactionId |
@@ -39,6 +44,9 @@ version supersedes the previous one (the agent retires the old chunks from its v
 | payment ← claim.approved | unique `idempotency_key = payout:{claimId}` |
 | policy ← payment.completed | state machine: ACTIVE→ACTIVE is a no-op |
 | claims ← fraud.scored / payout.completed | `changeStatus` no-op if already in target status |
+| document ← document.validated | upsert per document; checks merged by `code`; ignored for unknown ids or non-upload document types |
+| customer ← kyc.assessed | stored only while KYC is PENDING and `documentId` matches the current submission; auto-decision via `kycDecision()` with an optimistic status check |
+| agent ← customer.kyc_submitted | per-customer lock; skips if KYC is no longer PENDING |
 | claims ← claim.assessed | ignored unless SUBMITTED/UNDER_REVIEW; same `inputHash`+`assessedAt` → no-op; auto-approval goes through `changeStatus` |
 | agent ← fraud.scored / document.published (CLAIM_EVIDENCE) | per-claim lock + `inputHash`: unchanged inputs → no re-assessment, no event |
 | fraud ← claim.filed | Cypher `MERGE` on constrained ids |

@@ -1,0 +1,287 @@
+{
+  "generatedFor": "2026-12-03",
+  "password": "Demo@12345",
+  "personas": [
+    {
+      "key": "ananya",
+      "name": "Ananya Sharma",
+      "email": "ananya.sharma@example.com",
+      "dob": "1992-08-15",
+      "gender": "FEMALE",
+      "phone": "9822011223",
+      "city": "Pune",
+      "state": "MH",
+      "postalCode": "411045",
+      "kyc": {
+        "type": "PAN",
+        "number": "BQSPS4821K",
+        "file": "kyc/ananya-pan-genuine.pdf"
+      },
+      "application": {
+        "product": "HEALTH",
+        "sumInsured": 500000,
+        "termMonths": 12
+      },
+      "expected": {
+        "kyc": "VERIFIED (automatic)",
+        "application": "APPROVED automatically (good city, clean history)",
+        "claim": "Accident (covered from day one), documents complete and genuine \u2192 AI APPROVE \u2192 auto-approved (\u2264 \u20b925,000) \u2192 PAID"
+      },
+      "password": "Demo@12345",
+      "claim": {
+        "type": "HOSPITALISATION",
+        "amount": 21800,
+        "folder": "ananya-genuine",
+        "description": "Fell from my scooter on Baner Road and fractured my right wrist. Admitted to Sunrise Multispeciality Hospital for 2 days; closed reduction and cast.",
+        "documents": [
+          {
+            "file": "ananya-genuine/discharge-summary.pdf",
+            "category": "DISCHARGE_SUMMARY"
+          },
+          {
+            "file": "ananya-genuine/hospital-bill.pdf",
+            "category": "HOSPITAL_BILL"
+          },
+          {
+            "file": "ananya-genuine/xray-report.pdf",
+            "category": "MEDICAL_REPORT"
+          }
+        ]
+      }
+    },
+    {
+      "key": "rohan",
+      "name": "Rohan Kapoor",
+      "email": "rohan.kapoor@example.com",
+      "dob": "1991-07-07",
+      "gender": "MALE",
+      "phone": "9849012345",
+      "city": "Hyderabad",
+      "state": "TG",
+      "postalCode": "500081",
+      "kyc": {
+        "type": "PAN",
+        "number": "AZKPK3307H",
+        "file": "kyc/rohan-pan-genuine.pdf"
+      },
+      "application": {
+        "product": "HEALTH",
+        "sumInsured": 500000,
+        "termMonths": 12
+      },
+      "expected": {
+        "kyc": "VERIFIED (automatic)",
+        "application": "APPROVED automatically",
+        "claim": "FAKE bill (edited in Canva, another patient's name, items don't add up to the total) + illness inside the 30-day waiting period \u2192 AI REVIEW/REJECT \u2192 officer rejects"
+      },
+      "password": "Demo@12345",
+      "claim": {
+        "type": "HOSPITALISATION",
+        "amount": 48000,
+        "folder": "rohan-fake",
+        "description": "Admitted to City Care Hospital with acute gastroenteritis and dehydration, discharged next day.",
+        "documents": [
+          {
+            "file": "rohan-fake/discharge-summary.pdf",
+            "category": "DISCHARGE_SUMMARY"
+          },
+          {
+            "file": "rohan-fake/hospital-bill-FAKE.pdf",
+            "category": "HOSPITAL_BILL"
+          },
+          {
+            "file": "rohan-fake/prescription.pdf",
+            "category": "MEDICAL_REPORT"
+          }
+        ]
+      }
+    },
+    {
+      "key": "vikram",
+      "name": "Vikram Singh",
+      "email": "vikram.singh@example.com",
+      "dob": "1966-02-01",
+      "gender": "MALE",
+      "phone": "9431055667",
+      "city": "Patna",
+      "state": "BR",
+      "postalCode": "800001",
+      "kyc": {
+        "type": "PAN",
+        "number": "DVSPS5521M",
+        "file": "kyc/vikram-pan-genuine.pdf"
+      },
+      "application": {
+        "product": "HEALTH",
+        "sumInsured": 1000000,
+        "termMonths": 12
+      },
+      "expected": {
+        "kyc": "VERIFIED (automatic)",
+        "application": "REFERRED to underwriter (age 60, higher-risk city) \u2192 admin approves",
+        "claim": "\u20b96.5 lakh = tier 3 \u2192 needs two different approvers (admin + senior)"
+      },
+      "password": "Demo@12345",
+      "claim": {
+        "type": "HOSPITALISATION",
+        "amount": 650000,
+        "folder": "vikram-genuine-large",
+        "description": "Road traffic accident on NH-31: fractured right femur and pelvis. Surgery (intramedullary nailing and pelvic fixation), 3 days ICU, 9 days in hospital at Ganga Ortho & Trauma Centre.",
+        "documents": [
+          {
+            "file": "vikram-genuine-large/discharge-summary.pdf",
+            "category": "DISCHARGE_SUMMARY"
+          },
+          {
+            "file": "vikram-genuine-large/hospital-bill.pdf",
+            "category": "HOSPITAL_BILL"
+          },
+          {
+            "file": "vikram-genuine-large/ct-report.pdf",
+            "category": "MEDICAL_REPORT"
+          }
+        ]
+      }
+    },
+    {
+      "key": "priya",
+      "name": "Priya Desai",
+      "email": "priya.desai@example.com",
+      "dob": "1987-09-09",
+      "gender": "FEMALE",
+      "phone": "9898012340",
+      "city": "Ahmedabad",
+      "state": "GJ",
+      "postalCode": "380015",
+      "kyc": {
+        "type": "DRIVING_LICENSE",
+        "number": "GJ0120090012345",
+        "file": "kyc/priya-dl-genuine.pdf"
+      },
+      "expected": {
+        "kyc": "PENDING \u2192 KYC officer decides (genuine document, but 2 claims rejected at other insurers)"
+      },
+      "password": "Demo@12345"
+    },
+    {
+      "key": "rahul",
+      "name": "Rahul Verma",
+      "email": "rahul.verma@example.com",
+      "dob": "1985-03-22",
+      "gender": "MALE",
+      "phone": "9820098765",
+      "city": "Mumbai",
+      "state": "MH",
+      "postalCode": "400053",
+      "kyc": {
+        "type": "AADHAAR",
+        "number": "582719463020",
+        "file": "kyc/rahul-aadhaar-genuine.pdf"
+      },
+      "expected": {
+        "kyc": "REJECTED (automatic) \u2014 genuine document, but confirmed insurance fraud in the industry registry"
+      },
+      "password": "Demo@12345"
+    },
+    {
+      "key": "kiran",
+      "name": "Kiran Mehta",
+      "email": "kiran.mehta@example.com",
+      "dob": "1990-11-05",
+      "gender": "MALE",
+      "phone": "9810033221",
+      "city": "Delhi",
+      "state": "DL",
+      "postalCode": "110017",
+      "kyc": {
+        "type": "PAN",
+        "number": "CKMPM7314Q",
+        "file": "kyc/kiran-pan-FAKE-photoshop.pdf"
+      },
+      "expected": {
+        "kyc": "REJECTED (automatic) \u2014 file was produced with Photoshop (edited document)"
+      },
+      "password": "Demo@12345"
+    },
+    {
+      "key": "sneha",
+      "name": "Sneha Iyer",
+      "email": "sneha.iyer@example.com",
+      "dob": "1995-06-30",
+      "gender": "FEMALE",
+      "phone": "9840076543",
+      "city": "Chennai",
+      "state": "TN",
+      "postalCode": "600020",
+      "kyc": {
+        "type": "AADHAAR",
+        "number": "724138650930",
+        "file": "kyc/sneha-aadhaar-FAKE-checksum.pdf"
+      },
+      "expected": {
+        "kyc": "REJECTED (automatic) \u2014 the Aadhaar number printed on the file fails the Verhoeff checksum"
+      },
+      "password": "Demo@12345"
+    },
+    {
+      "key": "arjun",
+      "name": "Arjun Nair",
+      "email": "arjun.nair@example.com",
+      "dob": "1988-01-12",
+      "gender": "MALE",
+      "phone": "9847011122",
+      "city": "Kochi",
+      "state": "KL",
+      "postalCode": "682016",
+      "kyc": {
+        "type": "PASSPORT",
+        "number": "M4821736",
+        "file": "kyc/arjun-passport-EXPIRED.pdf"
+      },
+      "expected": {
+        "kyc": "REJECTED (automatic) \u2014 passport expired on 10/03/2025"
+      },
+      "password": "Demo@12345"
+    },
+    {
+      "key": "meera",
+      "name": "Meera Joshi",
+      "email": "meera.joshi@example.com",
+      "dob": "1993-04-18",
+      "gender": "FEMALE",
+      "phone": "9886011990",
+      "city": "Bengaluru",
+      "state": "KA",
+      "postalCode": "560034",
+      "kyc": {
+        "type": "PAN",
+        "number": "AMJPJ6611C",
+        "file": "kyc/meera-pan-SPECIMEN.pdf"
+      },
+      "expected": {
+        "kyc": "REJECTED (automatic) \u2014 uploaded a SPECIMEN copy, not her own document"
+      },
+      "password": "Demo@12345"
+    },
+    {
+      "key": "neha",
+      "name": "Neha Gupta",
+      "email": "neha.gupta@example.com",
+      "dob": "1996-12-02",
+      "gender": "FEMALE",
+      "phone": "9839012678",
+      "city": "Lucknow",
+      "state": "UP",
+      "postalCode": "226010",
+      "kyc": {
+        "type": "PAN",
+        "number": "BRGPG2468L",
+        "file": "kyc/neha-pan-SOMEONE-ELSE.pdf"
+      },
+      "expected": {
+        "kyc": "REJECTED (automatic) \u2014 the PAN belongs to someone else (name and date of birth don't match)"
+      },
+      "password": "Demo@12345"
+    }
+  ]
+}

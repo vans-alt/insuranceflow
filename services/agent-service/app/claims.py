@@ -120,10 +120,73 @@ def parse_verdict(text: str) -> Verdict | None:
         return None
 
 
+TYPE_WORDS = {
+    "DISCHARGE_SUMMARY": r"discharge", "HOSPITAL_BILL": r"\bbill\b|invoice|total|receipt", "MEDICAL_REPORT": r"report|diagnos|prescription|\brx\b|radiolog|laborator|x-ray|scan",
+    "ACCIDENT_REPORT": r"accident|surveyor|collision", "FIR": r"\bfir\b|first information|police", "DEATH_CERTIFICATE": r"death",
+    "REPAIR_ESTIMATE": r"estimate|repair|invoice|garage", "TRAVEL_DOCUMENT": r"flight|airline|boarding|baggage|\bpir\b|delay",
+}
+
+
+def evidence_validation(category: str, content_type: str, raw_text: str | None, auth: dict | None) -> list[dict[str, str]]:
+    """Per-document validation report for a claim upload (sent to document-service as `document.validated`)."""
+    if content_type != "application/pdf" or not (raw_text or "").strip():
+        return [{"code": "READABLE", "label": "Text readable automatically", "status": "SKIP", "detail": "Photo or scan — a claims officer checks it"}]
+    checks = [{"code": "READABLE", "label": "Text readable automatically", "status": "PASS", "detail": ""}]
+    pat = TYPE_WORDS.get(category)
+    if pat:
+        ok = re.search(pat, raw_text, re.I) is not None
+        checks.append({"code": "TYPE_MATCH", "label": "Looks like the declared document type", "status": "PASS" if ok else "WARN",
+                       "detail": "" if ok else f"Expected wording for {category.replace('_', ' ').lower()} was not found"})
+    if auth:
+        checks.append({"code": "EDITED", "label": "Not made with editing software", "status": "FAIL" if auth.get("edited_with") else "PASS",
+                       "detail": f"Produced with {auth['edited_with']}" if auth.get("edited_with") else ""})
+        if auth.get("patient_name") != "UNKNOWN":
+            checks.append({"code": "PATIENT_NAME", "label": "Patient is the claimant", "status": "PASS" if auth["patient_name"] == "MATCH" else "FAIL",
+                           "detail": "" if auth["patient_name"] == "MATCH" else "The patient named on the document is not the claimant"})
+    return checks
+
+
+_PATIENT = re.compile(r"patient(?:'s)?\s*(?:name)?\s*[:\-]\s*([A-Za-z][A-Za-z .]{1,60}?)(?=\s{2,}|\s+(?:age|uhid|ip\b|ip no|sex|mrn)|$)", re.I | re.M)
+
+
+def document_authenticity(pdf: bytes, raw_text: str, full_name: str | None) -> dict[str, Any]:
+    """Deterministic forensics on one claim PDF: editing software in the metadata, and whether the patient named on
+    the document is the claimant. Only the RESULT goes to the model, never the names."""
+    from app.kyc import EDITOR_MARKERS, pdf_metadata
+
+    meta = pdf_metadata(pdf)
+    tool = f"{meta.get('producer', '')} {meta.get('creator', '')}".lower()
+    edited = next((m for m in EDITOR_MARKERS if m in tool), None)
+    tokens = [t for t in re.findall(r"[a-z]+", (full_name or "").lower()) if len(t) > 1]
+    m = _PATIENT.search(raw_text or "")
+    if not m or not tokens:
+        patient = "UNKNOWN"
+    else:
+        named = set(re.findall(r"[a-z]+", m.group(1).lower()))
+        patient = "MATCH" if all(t in named for t in tokens) else "MISMATCH"
+    return {"edited_with": edited, "patient_name": patient}
+
+
 def enforce(v: Verdict, facts: dict[str, Any]) -> Verdict:
     """Hard rules — they can only make the outcome more cautious, never more generous."""
     claim, policy = facts["claim"], facts["policy"]
     notes: list[Factor] = []
+    suspicious = [d for d in facts.get("document_checks", []) if d.get("edited_with") or d.get("patient_name") == "MISMATCH"]
+    for d in suspicious:
+        why = "; ".join(x for x in (f"file produced with editing software ({d['edited_with']})" if d.get("edited_with") else "",
+                                    "patient named on the document is not the claimant" if d.get("patient_name") == "MISMATCH" else "") if x)
+        notes.append(Factor(factor="Document authenticity", finding=f"{d['name']}: {why}.", impact="concern"))
+    cov = facts.get("coverage") or {}
+    if cov.get("verdict") == "NOT_COVERED":
+        failed = [c for c in cov.get("checks", []) if c.get("status") == "FAIL"]
+        notes.append(Factor(factor="Coverage check", finding="; ".join(f"{c['label']}: {c['detail']}" for c in failed) or "Not covered",
+                            impact="concern", evidence=", ".join(sorted({c.get('clause') or '' for c in failed}))))
+        if v.recommendation == "APPROVE":
+            v.recommendation = "REVIEW"
+    if cov.get("maxPayable") is not None and v.suggested_amount is not None and cov.get("verdict") == "PARTLY_COVERED":
+        v.suggested_amount = min(v.suggested_amount, float(cov["maxPayable"]))
+    if suspicious and v.recommendation == "APPROVE":
+        v.recommendation = "REVIEW"
     v.missing_documents = list(dict.fromkeys(facts["missing_documents"] + [m for m in v.missing_documents if m]))[:12]
     if v.recommendation == "APPROVE":
         if facts["missing_documents"]:
@@ -166,6 +229,10 @@ Rules:
   deductibles, depreciation). Never more than the claimed amount.
 - Assess these factors in order: "Personal information", "Policy details", "Medical documentation",
   "Previous claim history", "Accident report", plus "Coverage wording" and "Fraud signals" if relevant.
+- "coverage_check" is computed by code from the policy rules (period, claim type, waiting periods, cover left; the cause
+  ACCIDENT/ILLNESS is inferred from the description). NOT_COVERED with a clear clause is a valid reason to REJECT.
+- "document_authenticity_checks" are computed by code: a file made with editing software, or a patient name that is
+  not the claimant's, is a serious red flag — say so, and check that bill line items add up to the stated total.
 
 Reply with ONLY this JSON (no prose before or after):
 {"recommendation": "APPROVE|REVIEW|REJECT", "confidence": 0.0-1.0, "suggested_amount": number|null,
@@ -179,6 +246,8 @@ def build_messages(facts: dict[str, Any]) -> list[dict[str, Any]]:
         f'<document category="{d["category"]}" file="{d["name"]}">\n{d["text"]}\n</document>' for d in facts["documents_text"]
     ) or "(no readable PDF documents)"
     data = {k: facts[k] for k in ("claim", "personal", "policy", "history", "fraud", "evidence", "missing_documents")}
+    data["document_authenticity_checks"] = facts.get("document_checks", [])
+    data["coverage_check"] = facts.get("coverage", {})  # policy-service rules: period, waiting periods, cover left  # computed in code: edited files, patient-name match
     wording = "\n\n".join(f"[{w['source']} › {w['heading']}]\n{w['text']}" for w in facts["wording"]) or "(none found)"
     user = (
         f"CLAIM FACTS (JSON):\n{json.dumps(data, indent=1, default=str)}\n\n"
@@ -221,9 +290,19 @@ class ClaimAssessor:
                 return default
             raise
 
+    async def _post(self, path: str, body: dict) -> dict:
+        try:
+            return await self.gateway.call(self.principal_factory(), "POST", path, json=body)
+        except Exception:  # noqa: BLE001 — coverage is an input, not a requirement
+            log.warning("POST %s failed", path, exc_info=True)
+            return {}
+
     async def gather(self, claim_id: str) -> dict[str, Any]:
         claim = await self._get(f"/claims/{claim_id}")
         customer_id, policy_id = claim["customerId"], claim["policyId"]
+        from app.coverage import infer_cause
+        cover_body = {"claimType": claim.get("claimType"), "incidentDate": str(claim.get("incidentDate"))[:10],
+                      "amount": float(claim.get("amount") or 0), "condition": (claim.get("description") or "")[:300]}
         customer, policy, history, fraud, docs = await asyncio.gather(
             self._get(f"/customers/{customer_id}", default={}),
             self._get(f"/policies/{policy_id}", default={}),
@@ -231,6 +310,8 @@ class ClaimAssessor:
             self._get(f"/fraud/claims/{claim_id}", default={}),
             self._get("/documents", params={"claimId": claim_id, "docType": "CLAIM_EVIDENCE", "limit": 50}, default={"items": []}),
         )
+        cover_body["cause"] = infer_cause(policy.get("productCode", ""), claim.get("description", ""))
+        coverage = await self._post(f"/policies/{policy_id}/coverage-check", cover_body)
         today = date.today()
         personal = {  # minimised: no names, phone numbers, emails or ID numbers go to the model
             "ageBand": age_band(customer.get("dob"), today),
@@ -239,7 +320,7 @@ class ClaimAssessor:
             "nominees": len(customer.get("nominees") or []),
             "profileComplete": bool(customer.get("dob") and customer.get("address")),
         }
-        evidence, documents_text, budget = [], [], DOC_TEXT_TOTAL
+        evidence, documents_text, doc_checks, doc_validations, budget = [], [], [], [], DOC_TEXT_TOTAL
         for d in (docs or {}).get("items", []):
             item = {"category": d.get("category") or "OTHER", "name": d.get("originalName") or d.get("title"),
                     "type": d.get("contentType"), "group": "medical" if d.get("category") in MEDICAL else "accident" if d.get("category") in ACCIDENT else "other",
@@ -247,13 +328,19 @@ class ClaimAssessor:
             if d.get("contentType", "application/pdf") == "application/pdf" and budget > 0:
                 try:
                     pdf = await self.gateway.download(self.principal_factory(), f"/documents/{d['id']}/download")
-                    text = redact(" ".join(" ".join(await asyncio.to_thread(extract_pages, pdf)).split()))[:min(DOC_TEXT_PER_FILE, budget)]
+                    raw = "\n".join(await asyncio.to_thread(extract_pages, pdf))
+                    auth = document_authenticity(pdf, raw, customer.get("fullName"))
+                    doc_checks.append({"name": item["name"], "category": item["category"], **auth})
+                    doc_validations.append({"documentId": d["id"], "checks": evidence_validation(item["category"], "application/pdf", raw, auth)})
+                    text = redact(" ".join(raw.split()))[:min(DOC_TEXT_PER_FILE, budget)]
                     if text:
                         documents_text.append({"category": item["category"], "name": item["name"], "text": text})
                         budget -= len(text)
                         item["readable"] = True
                 except Exception:
                     log.warning("could not read evidence %s", d.get("id"), exc_info=True)
+            if not any(v["documentId"] == d.get("id") for v in doc_validations) and d.get("id"):
+                doc_validations.append({"documentId": d["id"], "checks": evidence_validation(item["category"], d.get("contentType") or "", None, None)})
             evidence.append(item)
         prior = [
             {"claimNumber": c.get("claimNumber"), "type": c.get("claimType"), "amount": c.get("amount"), "status": c.get("status"),
@@ -279,6 +366,11 @@ class ClaimAssessor:
             "fraud": {k: fraud.get(k) for k in ("fraudScore", "riskBand", "fraudFlags", "fraudReasons")} if fraud else {},
             "evidence": evidence,
             "documents_text": documents_text,
+            "document_checks": doc_checks,
+            "doc_validations": doc_validations,
+            "coverage": {k: coverage.get(k) for k in ("verdict", "maxPayable", "remainingCover")}
+                        | {"checks": [{k: c.get(k) for k in ("label", "status", "detail", "clause")} for c in coverage.get("checks", [])],
+                           "assumedCause": cover_body["cause"]} if coverage else {},
             "missing_documents": missing_documents(policy.get("productCode", ""), claim.get("claimType", ""), categories),
             "wording": [{"source": w.get("source"), "heading": w.get("heading"), "text": (w.get("text") or "")[:1200]} for w in wording],
             "customerId": claim["customerId"],
@@ -325,6 +417,8 @@ class ClaimAssessor:
                 "assessedAt": datetime.now(timezone.utc).isoformat(), "inputHash": h,
             }
             await self.publish("claim.assessed", result, correlation_id)
+            for dv in facts.get("doc_validations", []):  # per-document validation reports → document-service
+                await self.publish("document.validated", {**dv, "source": "ai-claim"}, correlation_id)
             self._last_hash[claim_id] = h
             log.info("claim %s assessed: %s (%.2f) model=%s", result["claimNumber"], result["recommendation"], result["confidence"], result["model"])
             return result

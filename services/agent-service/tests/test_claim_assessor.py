@@ -162,9 +162,14 @@ def test_assess_publishes_model_verdict():
     out = run(a.assess("c1"))
     assert out["recommendation"] == "APPROVE" and out["suggestedAmount"] == 18000 and out["model"] == "deepseek-test"
     assert published[0][0] == "claim.assessed" and published[0][1]["inputs"]["evidenceFiles"] == 3
+    reports = {d["documentId"]: d for t, d in published if t == "document.validated"}
+    assert set(reports) == {"d1", "d2", "d3"}
+    assert reports["d2"]["checks"][0]["status"] == "SKIP"  # photo → officer
+    assert any(c["code"] == "TYPE_MATCH" for c in reports["d1"]["checks"])
     assert "<document" in client.requests[0]["messages"][0]["content"]
     # unchanged inputs → no second publish unless forced
-    assert run(a.assess("c1")) is None and len(published) == 1
+    n = len(published)
+    assert run(a.assess("c1")) is None and len(published) == n
     assert run(a.assess("c1", force=True)) is not None
 
 
@@ -185,7 +190,7 @@ def test_event_routing():
     run(a.handle_event({"type": "document.published", "data": {"docType": "POLICY_SCHEDULE", "claimId": "c1"}}))
     assert published == []
     run(a.handle_event({"type": "document.published", "data": {"docType": "CLAIM_EVIDENCE", "claimId": "c1"}}))
-    assert len(published) == 1
+    assert sum(1 for t, _ in published if t == "claim.assessed") == 1
 
 
 def test_debounce_collapses_a_burst_of_uploads():
@@ -198,4 +203,23 @@ def test_debounce_collapses_a_burst_of_uploads():
         await asyncio.sleep(0.3)
 
     run(burst())
-    assert len(published) == 1
+    assert sum(1 for t, _ in published if t == "claim.assessed") == 1
+
+
+def test_not_covered_blocks_approval_and_partly_caps_amount():
+    base = facts()
+    base["coverage"] = {"verdict": "NOT_COVERED", "maxPayable": 0, "checks": [
+        {"label": "30-day initial waiting period", "status": "FAIL", "detail": "Illness 0 day(s) after start", "clause": "Waiting periods"}]}
+    v = enforce(Verdict(recommendation="APPROVE", confidence=0.9, suggested_amount=20000, summary="s"), base)
+    assert v.recommendation == "REVIEW" and any(f.factor == "Coverage check" and f.evidence == "Waiting periods" for f in v.factors)
+    part = facts()
+    part["coverage"] = {"verdict": "PARTLY_COVERED", "maxPayable": 12000, "checks": []}
+    v = enforce(Verdict(recommendation="APPROVE", confidence=0.9, suggested_amount=25000, summary="s"), part)
+    assert v.suggested_amount == 12000
+
+
+def test_cause_inference():
+    from app.coverage import infer_cause
+    assert infer_cause("HEALTH", "Fell from my scooter and fractured my wrist") == "ACCIDENT"
+    assert infer_cause("HEALTH", "Admitted with gastroenteritis") == "ILLNESS"
+    assert infer_cause("MOTOR", "car accident") == "OTHER"

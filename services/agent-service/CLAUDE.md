@@ -20,3 +20,8 @@ Load the `agent-harness` skill before changing anything here.
 - WRITE tools never execute in the loop — they create a pending action the user confirms via `/agent/actions/{id}/confirm`.
 Tests: `EMBEDDINGS_PROVIDER=hash python -m pytest -q` (no network; `tests/fixtures/*.pdf` lock the PDF layout contract —
 regenerate with `node services/document-service/scripts/make-fixtures.js`). Evals: `python -m evals.run_evals` (real model).
+- Coverage (`app/coverage.py`): `/agent/policies/{id}/coverage` = policy-service coverage-check (user's token) + the
+  wording clause per check from RAG (`product_code` + `POLICY_WORDING` chunks) + optional plain explanation.
+- KYC rulebook: `knowledge/kyc-rules.md` is RAG-indexed; `KycRulebook.cite()` searches it with `doc_id="kb:kyc-rules.md"`
+  (vector filter) and falls back to the file. KYC and claim checks are also sent as `document.validated`.
+- Quote helper (`app/quotes.py`): explains a quote from the wording; never prices anything itself.

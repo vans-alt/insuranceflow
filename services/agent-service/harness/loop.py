@@ -24,6 +24,7 @@ from pydantic import ValidationError
 
 from app.auth import Principal
 
+from .access import RecordAccessGuard
 from .context import ContextBuilder
 from .guardrails import Guardrails, redact
 from .memory import SessionStore
@@ -60,6 +61,7 @@ class AgentHarness:
         self.context = context
         self.guard = guard
         self.gateway = gateway
+        self.access = RecordAccessGuard()
 
     # ─────────────────────────────── main turn ───────────────────────────────
     async def run(self, principal: Principal, session_id: str | None, user_message: str) -> AgentResult:
@@ -67,12 +69,14 @@ class AgentHarness:
         result = AgentResult(session_id=session.id, reply="", trace_id=str(uuid.uuid4()))
         trace: list[TraceStep] = []
 
-        decision = self.guard.check_user_input(user_message)
+        decision = self.guard.check_user_input(user_message, principal.role, principal.id, principal.email)
         trace.append(TraceStep("guard", "input", {"allowed": decision.allowed, "flags": decision.flags}))
         if not decision.allowed:
+            self.memory.audit(session.id, principal.id, principal.role, "prompt_validation", ",".join(decision.flags), "BLOCKED", 0)
             result.reply = decision.reason
             result.trace = [asdict(t) for t in trace]
             return result
+        user_message = decision.cleaned or user_message
 
         if self.client is None:
             result.reply = "The AI assistant isn't configured yet (set ANTHROPIC_API_KEY, or LLM_PROVIDER=openai with LLM_BASE_URL/LLM_API_KEY). You can still use every feature from the menu."
@@ -173,6 +177,11 @@ class AgentHarness:
         try:
             data = await tool.handler(self.gateway, principal, args)
             outcome, is_error = "OK", False
+            data, removed = self.access.filter(principal.role, principal.id, data)  # second lock: record ownership
+            if removed:
+                outcome = f"OK ({removed} record(s) withheld: other customer)"
+                self.memory.audit(session_id, principal.id, principal.role, tool.name, f"{removed} foreign record(s) dropped", "DENIED_RECORD", 0)
+                trace.append(TraceStep("guard", "record_access", {"tool": tool.name, "withheld": removed}))
         except ToolError as exc:
             data, outcome, is_error = {"error": str(exc)}, "ERROR", True
         except Exception as exc:  # network etc. — never crash the turn

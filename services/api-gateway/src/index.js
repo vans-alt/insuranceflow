@@ -26,6 +26,8 @@ const ROUTES = [
   { prefix: '/api/payments', target: env.PAYMENT_URL },
   { prefix: '/api/notifications', target: env.NOTIFICATION_URL },
   { prefix: '/api/fraud', target: env.FRAUD_URL },
+  // Public policy verification (hospitals/banks, no login). Must come BEFORE /api/documents, which needs a token.
+  { prefix: '/api/documents/verify', target: env.DOCUMENT_URL, public: true },
   { prefix: '/api/documents', target: env.DOCUMENT_URL, timeoutMs: 60_000 }, // PDF downloads stream through
   { prefix: '/api/agent', target: env.AGENT_URL, timeoutMs: 300_000 }, // local models (Ollama on CPU) can be slow
 ];

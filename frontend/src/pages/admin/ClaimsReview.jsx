@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api, day, download, inr } from '../../api/client.js';
 import { useApi } from '../../hooks/useApi.js';
+import { useAuth } from '../../auth/AuthContext.jsx';
 import { Badge, Card, Empty, ErrorNote, Field, PageHeader } from '../../components/ui.jsx';
 
 const STATUSES = ['UNDER_REVIEW', 'SUBMITTED', 'APPROVED', 'REJECTED', 'PAID'];
 const REC_LABEL = { APPROVE: 'AI suggests: approve', REVIEW: 'AI suggests: needs review', REJECT: 'AI suggests: reject' };
+const TIER_TEXT = { TIER_1: 'up to ₹1 lakh — one officer', TIER_2: '₹1–5 lakh — one officer, never automatic', TIER_3: 'above ₹5 lakh — two different approvers' };
 const IMPACT = { supports: '✓', concern: '!', neutral: '·' };
 const pretty = (t) => String(t || '').replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 
@@ -14,6 +16,7 @@ export default function ClaimsReview() {
   const [status, setStatus] = useState('UNDER_REVIEW');
   const list = useApi(`/claims?status=${status}`, [status]);
   const [claim, setClaim] = useState(null);
+  const { user } = useAuth();
   const [fraud, setFraud] = useState(null);
   const [policy, setPolicy] = useState(null);
   const [decision, setDecision] = useState({ note: '', approvedAmount: '' });
@@ -64,10 +67,11 @@ export default function ClaimsReview() {
   async function decide(d) {
     setError(null);
     try {
-      await api(`/claims/${claim.id}/decision`, {
+      const r = await api(`/claims/${claim.id}/decision`, {
         method: 'POST',
         body: { decision: d, note: decision.note, ...(d === 'APPROVED' ? { approvedAmount: Number(decision.approvedAmount) } : {}) },
       });
+      if (r.awaitingSecondApproval) { setClaim(await api(`/claims/${claim.id}`)); setDecision({ note: '', approvedAmount: '' }); list.reload(); return; }
       setClaim(null);
       list.reload();
     } catch (e) {
@@ -101,6 +105,7 @@ export default function ClaimsReview() {
             <table className="kv">
               <tbody>
                 <tr><td>Status</td><td><Badge value={claim.status} /></td></tr>
+                <tr><td>Approval authority</td><td><Badge value={claim.approvalTier} /> <span className="muted small">{TIER_TEXT[claim.approvalTier]}</span></td></tr>
                 <tr><td>Type</td><td>{claim.claimType}</td></tr>
                 <tr><td>Amount</td><td>{inr(claim.amount)}</td></tr>
                 <tr><td>Incident</td><td>{claim.incidentDate}</td></tr>
@@ -116,8 +121,12 @@ export default function ClaimsReview() {
               <ul className="list files">
                 {evidence.map((d) => (
                   <li key={d.id}>
-                    <span><span className="file-ico">{d.contentType === 'application/pdf' ? 'PDF' : 'IMG'}</span> {d.originalName || d.title}<br /><span className="muted small">{pretty(d.category)} · {day(d.createdAt)}</span></span>
-                    <button className="link" onClick={() => download(`/documents/${d.id}/download`, d.originalName)}>Download</button>
+                    <span><span className="file-ico">{d.contentType === 'application/pdf' ? 'PDF' : 'IMG'}</span> {d.originalName || d.title}<br /><span className="muted small">{pretty(d.category)} · {day(d.createdAt)}</span>
+                      {d.validation?.checks?.some((c) => c.status !== 'PASS') && (
+                        <ul className="doc-issues">{d.validation.checks.filter((c) => c.status !== 'PASS').map((c) => <li key={c.code} className={c.status.toLowerCase()}>{c.status === 'FAIL' ? '✗' : c.status === 'WARN' ? '!' : '–'} {c.label}{c.detail ? `: ${c.detail}` : ''}</li>)}</ul>
+                      )}
+                    </span>
+                    <span className="row">{d.validation && <Badge value={`DOC_${d.validation.status}`} label={d.validation.status.replace('_', ' ')} />}<button className="link" onClick={() => download(`/documents/${d.id}/download`, d.originalName)}>Download</button></span>
                   </li>
                 ))}
               </ul>
@@ -141,13 +150,21 @@ export default function ClaimsReview() {
             <h4>Timeline</h4>
             <ul className="timeline">{claim.timeline.map((t, i) => <li key={i}><strong>{t.type}</strong> <span className="muted small">{t.actor} · {new Date(t.at).toLocaleString('en-IN')}</span></li>)}</ul>
 
+            {['SUBMITTED', 'UNDER_REVIEW'].includes(claim.status) && claim.firstApproval && (
+              <div className="precheck warn">
+                <strong>First approval given</strong> — {inr(claim.firstApproval.amount)} by {claim.firstApproval.by === user?.id ? 'you' : 'another approver'} on {new Date(claim.firstApproval.at).toLocaleString('en-IN')}.
+                <p className="small" style={{ margin: '4px 0 0' }}>{claim.firstApproval.by === user?.id ? 'A different approver (e.g. senior@insureflow.io) must give the second approval.' : `Note: ${String(claim.firstApproval.note || '').replace(/\.$/, '')}. Your approval completes the decision.`}</p>
+              </div>
+            )}
             {['SUBMITTED', 'UNDER_REVIEW'].includes(claim.status) && (
               <div className="form">
                 <Field label="Approved amount (₹)"><input type="number" value={decision.approvedAmount} onChange={(e) => setDecision({ ...decision, approvedAmount: e.target.value })} /></Field>
                 <Field label="Decision note (sent to customer)"><textarea rows={3} value={decision.note} onChange={(e) => setDecision({ ...decision, note: e.target.value })} /></Field>
                 <ErrorNote error={error} />
                 <div className="row">
-                  <button className="btn" disabled={decision.note.length < 5} onClick={() => decide('APPROVED')}>Approve</button>
+                  <button className="btn" disabled={decision.note.length < 5 || claim.firstApproval?.by === user?.id} onClick={() => decide('APPROVED')}>
+                    {claim.approvalTier === 'TIER_3' ? (claim.firstApproval ? 'Give second approval' : 'Give first approval') : 'Approve'}
+                  </button>
                   <button className="btn ghost danger" disabled={decision.note.length < 5} onClick={() => decide('REJECTED')}>Reject</button>
                 </div>
               </div>

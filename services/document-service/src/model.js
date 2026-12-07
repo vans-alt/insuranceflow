@@ -4,7 +4,67 @@
  * They decide WHAT a document contains, its identity (docKey), where it lives in Blob Storage,
  * and whether a re-render is a real change (sourceHash).
  */
-const { createHash } = require('node:crypto');
+const { createHash, createHmac, timingSafeEqual } = require('node:crypto');
+
+// ───────── policy verification code (printed on every schedule; checked on the public /verify page) ─────────
+// Deterministic HMAC of the policy number → no storage, survives re-issues, can't be guessed without the secret.
+const B32 = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I to avoid misreading
+function verificationCode(policyNumber, secret) {
+  const mac = createHmac('sha256', String(secret)).update(`policy:${String(policyNumber).toUpperCase()}`).digest();
+  let out = '';
+  for (let i = 0; i < 10; i += 1) out += B32[mac[i] % 32];
+  return `${out.slice(0, 5)}-${out.slice(5)}`;
+}
+function verifyCode(policyNumber, code, secret) {
+  const expected = Buffer.from(verificationCode(policyNumber, secret));
+  const given = Buffer.from(String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^(.{5})/, '$1-'));
+  return given.length === expected.length && timingSafeEqual(given, expected);
+}
+// ───────── document validation report ─────────
+/**
+ * Status of an uploaded document from its checks (upload-time checks here + AI checks via `document.validated`):
+ *   INVALID       a check failed (edited/forged file, wrong person, duplicate of someone else's file, expired…)
+ *   SUSPICIOUS    a warning (e.g. the content doesn't look like the declared document type)
+ *   NEEDS_REVIEW  can't be read automatically (photo/scan) — a person checks it
+ *   PENDING       a PDF waiting for the AI check
+ *   VALID         every check passed
+ */
+function validationStatus(checks, { aiChecked = false, contentType = 'application/pdf' } = {}) {
+  if (checks.some((c) => c.status === 'FAIL')) return 'INVALID';
+  if (checks.some((c) => c.status === 'WARN')) return 'SUSPICIOUS';
+  if (contentType !== 'application/pdf' || checks.some((c) => c.code === 'READABLE' && c.status === 'SKIP')) return 'NEEDS_REVIEW';
+  return aiChecked ? 'VALID' : 'PENDING';
+}
+/** Later checks replace earlier ones with the same code. */
+function mergeChecks(existing, incoming) {
+  const map = new Map(existing.map((c) => [c.code, c]));
+  for (const c of incoming) map.set(c.code, c);
+  return [...map.values()];
+}
+const CLIENT_VALIDATION_TEXT = {
+  VALID: 'Checked — no problems found', PENDING: 'Being checked', NEEDS_REVIEW: 'Our team will check this file',
+  SUSPICIOUS: 'Needs a closer look by our team', INVALID: 'Needs a closer look by our team',
+};
+/** Upload-time checks that need no AI: real file type, password protection, re-used file. */
+function uploadChecks({ contentType, buf, duplicates = [], ownerId, claimId }) {
+  const checks = [{ code: 'FILE_TYPE', label: 'Real file type', status: 'PASS', detail: contentType }];
+  if (contentType === 'application/pdf' && buf.includes('/Encrypt')) {
+    checks.push({ code: 'ENCRYPTED', label: 'Not password-protected', status: 'WARN', detail: 'The PDF is encrypted and may not be readable' });
+  }
+  const other = duplicates.filter((d) => d.owner_id !== ownerId);
+  const elsewhere = duplicates.filter((d) => d.owner_id === ownerId && d.claim_id && d.claim_id !== claimId);
+  if (other.length) {
+    checks.push({ code: 'DUPLICATE', label: 'File not used by anyone else', status: 'FAIL', detail: `The exact same file was uploaded by another customer${other[0].claim_number ? ` (claim ${other[0].claim_number})` : ''}` });
+  } else if (elsewhere.length) {
+    checks.push({ code: 'DUPLICATE', label: 'File not re-used from another claim', status: 'WARN', detail: `The same file was already used on claim ${elsewhere[0].claim_number || elsewhere[0].claim_id}` });
+  } else {
+    checks.push({ code: 'DUPLICATE', label: 'File not re-used', status: 'PASS', detail: 'First time this file has been uploaded' });
+  }
+  return checks;
+}
+
+/** "Ananya Sharma" → "A***** S*****" — enough for a hospital to match, useless for harvesting. */
+const maskName = (name) => String(name || '').split(/\s+/).filter(Boolean).map((w) => w[0].toUpperCase() + '*'.repeat(Math.max(2, w.length - 1))).join(' ');
 
 const DOC_TYPES = Object.freeze({
   POLICY_WORDING: 'POLICY_WORDING',
@@ -12,7 +72,14 @@ const DOC_TYPES = Object.freeze({
   CLAIM_DECISION_LETTER: 'CLAIM_DECISION_LETTER',
   UPLOADED_DOCUMENT: 'UPLOADED_DOCUMENT', // your own PDFs placed in the Blob container (imported, not rendered)
   CLAIM_EVIDENCE: 'CLAIM_EVIDENCE',       // files a customer attaches to a claim (medical records, accident reports…)
+  KYC_DOCUMENT: 'KYC_DOCUMENT',           // identity proof for KYC — never indexed into RAG, never public
 });
+
+/** Identity documents accepted for KYC (same codes as customer-service). */
+const KYC_DOCUMENT_TYPES = Object.freeze({
+  PAN: 'PAN card', AADHAAR: 'Aadhaar card', PASSPORT: 'Passport', DRIVING_LICENSE: 'Driving licence',
+});
+const MAX_KYC_FILES = 10;
 
 /** What a claimant can attach. The AI assessor checks these against the claim type's checklist. */
 const EVIDENCE_CATEGORIES = Object.freeze({
@@ -41,6 +108,10 @@ function sniffContentType(buf) {
 
 const EXT = { 'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png' };
 /** Safe, unique blob name under the customer's own folder (never re-imported: customers/ is a generated prefix). */
+function kycBlobName({ ownerId, documentId, documentType, contentType }) {
+  return `customers/${ownerId}/kyc/${documentId}-${String(documentType).toLowerCase()}.${EXT[contentType] || 'bin'}`;
+}
+
 function evidenceBlobName({ ownerId, claimNumber, evidenceId, filename, contentType }) {
   const base = String(filename || 'document').replace(/\.[a-z0-9]{1,5}$/i, '').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'document';
   return `customers/${ownerId}/claims/${claimNumber}/evidence/${evidenceId}-${base}.${EXT[contentType] || 'bin'}`;
@@ -135,7 +206,7 @@ const inr = (n) => (n == null ? '-' : `Rs. ${Number(n).toLocaleString('en-IN', {
 const isoDay = (d) => (d ? String(d instanceof Date ? d.toISOString() : d).slice(0, 10) : '-');
 
 /** Render model for a policy schedule (built from policy-service + customer-service data). */
-function scheduleModel({ policy, customer, productName }) {
+function scheduleModel({ policy, customer, productName, verification }) {
   const sections = [
     {
       heading: 'Policy details',
@@ -170,6 +241,13 @@ function scheduleModel({ policy, customer, productName }) {
         : 'Keep this schedule safe. Quote the policy number in every claim or query.',
     ],
   });
+  if (verification?.code) {
+    sections.push({
+      heading: 'Verify this policy',
+      rows: [['Verification code', verification.code], ['Verify online', verification.url]],
+      paragraphs: ['Hospitals, banks and garages can confirm that this policy is genuine and see its live status by entering the policy number and verification code on the page above.'],
+    });
+  }
   return {
     docType: DOC_TYPES.POLICY_SCHEDULE,
     title: `Policy schedule ${policy.policyNumber}`,
@@ -237,6 +315,8 @@ function wordingModel({ productCode, markdown }) {
 
 module.exports = {
   EVIDENCE_CATEGORIES, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, sniffContentType, evidenceBlobName,
+  KYC_DOCUMENT_TYPES, MAX_KYC_FILES, kycBlobName, verificationCode, verifyCode, maskName,
+  validationStatus, mergeChecks, uploadChecks, CLIENT_VALIDATION_TEXT,
   GENERATED_PREFIXES, isImportCandidate, titleFromBlobName,
   DOC_TYPES, VISIBILITY, docKeys, blobName, stableStringify, sourceHash, parseWording,
   scheduleModel, claimLetterModel, wordingModel, inr, isoDay,

@@ -91,14 +91,20 @@ app.get('/auth/users', authenticate, authorize(ROLES.ADMIN), asyncHandler(async 
 }));
 
 async function seedAdmin() {
-  const { ADMIN_EMAIL, ADMIN_PASSWORD } = process.env;
-  if (!ADMIN_EMAIL || !ADMIN_PASSWORD) return;
-  await pool.query(
-    `INSERT INTO users (id, email, password_hash, full_name, role) VALUES ($1,$2,$3,'Platform Admin','ADMIN')
-     ON CONFLICT (email) DO NOTHING`,
-    [randomUUID(), ADMIN_EMAIL.toLowerCase(), await bcrypt.hash(ADMIN_PASSWORD, 12)],
-  );
-  logger.info('admin account ensured', { email: ADMIN_EMAIL });
+  // Second admin = the "checker" for claims above ₹5 lakh (two different approvers are required).
+  const admins = [
+    [process.env.ADMIN_EMAIL, process.env.ADMIN_PASSWORD, 'Platform Admin'],
+    [process.env.SENIOR_ADMIN_EMAIL, process.env.SENIOR_ADMIN_PASSWORD, 'Senior Claims Manager'],
+  ];
+  for (const [email, password, name] of admins) {
+    if (!email || !password) continue;
+    await pool.query(
+      `INSERT INTO users (id, email, password_hash, full_name, role) VALUES ($1,$2,$3,$4,'ADMIN')
+       ON CONFLICT (email) DO NOTHING`,
+      [randomUUID(), email.toLowerCase(), await bcrypt.hash(password, 12), name],
+    );
+    logger.info('admin account ensured', { email });
+  }
 }
 
 (async () => {

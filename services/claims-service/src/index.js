@@ -16,7 +16,9 @@ const {
   assertOwnerOrAdmin, serviceClient, ROLES, z,
 } = require('@insure/common');
 const { connect, num, cassandra } = require('./db');
+const customerApi = serviceClient(process.env.CUSTOMER_URL);
 const { stpConfig, straightThroughDecision } = require('./stp');
+const { approvalTier, approvalStep } = require('./tiers');
 
 const { app, logger, start } = createService('claims-service');
 const bus = new EventBus('claims-service', logger);
@@ -37,6 +39,10 @@ const toDto = (r) => r && ({
   policyNumber: r.policy_number, claimType: r.claim_type, amount: num(r.amount), approvedAmount: num(r.approved_amount),
   incidentDate: r.incident_date, description: r.description, status: r.status, fraudScore: r.fraud_score,
   fraudFlags: r.fraud_flags || [], decisionNote: r.decision_note, createdAt: r.created_at, updatedAt: r.updated_at,
+  approvalTier: approvalTier(num(r.amount)).tier,
+  firstApproval: r.first_approved_by ? {
+    by: r.first_approved_by, at: r.first_approved_at, amount: num(r.first_approved_amount), note: r.first_approval_note,
+  } : null,
   aiAssessment: r.ai_assessed_at ? {
     recommendation: r.ai_recommendation, confidence: r.ai_confidence, suggestedAmount: num(r.ai_suggested_amount),
     summary: r.ai_summary, missingDocuments: r.ai_missing_documents || [], questionsForCustomer: r.ai_questions || [],
@@ -193,6 +199,7 @@ function clientEvent(e) {
     const missing = /missing: (.*)$/.exec(e.detail || '')?.[1];
     return { at: e.at, type: 'DOCUMENTS_CHECKED', actor: 'InsureFlow', detail: missing ? `Still needed: ${missing}` : 'Documents received and checked' };
   }
+  if (e.type === 'FIRST_APPROVAL') return { at: e.at, type: 'SENIOR_REVIEW', actor: 'Claims team', detail: 'Your claim is with a senior claims manager for final approval' };
   if (e.type === 'STATUS_UNDER_REVIEW') return { at: e.at, type: e.type, actor: 'InsureFlow', detail: null };
   if (e.type === 'STATUS_APPROVED' || e.type === 'STATUS_REJECTED') return { at: e.at, type: e.type, actor: 'Claims team', detail: e.detail };
   if (e.type === 'FILED') return { at: e.at, type: e.type, actor: 'You', detail: null };
@@ -208,6 +215,23 @@ app.post('/claims/:id/decision', authorize(ROLES.ADMIN), validate(decisionSchema
   if (approvedAmount != null && approvedAmount > num(row.amount)) throw new AppError(422, 'approvedAmount exceeds claimed amount', 'INVALID_AMOUNT');
 
   const actor = req.actor === 'ai-agent' ? `${req.user.id} via ai-agent` : req.user.id;
+  if (decision === 'APPROVED') {
+    // KYC gate: no claim is approved for an unverified customer.
+    const customer = await customerApi(`/customers/${encodeURIComponent(row.customer_id)}`, { req }).catch(() => null);
+    if (customer?.kyc?.status !== 'VERIFIED') {
+      throw new AppError(409, `Customer KYC is ${customer?.kyc?.status || 'unknown'} — verify KYC before approving`, 'KYC_NOT_VERIFIED');
+    }
+    const step = approvalStep({ amount: num(row.amount), approverId: req.user.id, first: row.first_approved_by ? { by: row.first_approved_by } : null });
+    if (step.action === 'DENY') throw new AppError(409, step.reason, 'SECOND_APPROVER_REQUIRED');
+    if (step.action === 'FIRST') {
+      await db.batch([
+        { query: 'UPDATE claims_by_id SET first_approved_by = ?, first_approved_at = ?, first_approved_amount = ?, first_approval_note = ?, updated_at = ? WHERE claim_id = ?',
+          params: [req.user.id, new Date(), cassandra.types.BigDecimal.fromString(String(approvedAmount)), note, new Date(), row.claim_id] },
+        addEvent(row.claim_id, 'FIRST_APPROVAL', actor, `₹${approvedAmount} — ${note}`),
+      ], { prepare: true, logged: true });
+      return res.status(202).json({ ...toDto(await getClaim(row.claim_id)), awaitingSecondApproval: true, message: step.reason });
+    }
+  }
   await changeStatus(row, decision, actor, {
     decision_note: note,
     approved_amount: approvedAmount != null ? cassandra.types.BigDecimal.fromString(String(approvedAmount)) : null,

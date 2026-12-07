@@ -14,9 +14,11 @@ const NAV = {
   ],
   ADMIN: [
     ['/admin', 'Operations'],
+    ['/admin/applications', 'Applications'],
     ['/admin/claims', 'Claims review'],
     ['/admin/customers', 'Customers & KYC'],
     ['/admin/documents', 'Documents'],
+    ['/admin/ai', 'AI controls'],
   ],
 };
 

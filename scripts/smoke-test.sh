@@ -23,6 +23,15 @@ say "Gateway health"; curl -sS "$API/health" | jq -c .
 say "Register $EMAIL"
 TOKEN=$(call POST /auth/register "" "{\"fullName\":\"Smoke Tester\",\"email\":\"$EMAIL\",\"password\":\"Smoke@1234\"}" | jq -r .accessToken)
 
+say "Profile + KYC (KYC must be VERIFIED before buying)"
+call PUT /customers/me "$TOKEN" '{"dob":"1994-05-10","phone":"9876501234","gender":"FEMALE","address":{"line1":"1 FC Road","city":"Pune","state":"MH","postalCode":"411004"}}' >/dev/null
+PAN="ABCPT$(printf '%04d' $((RANDOM % 10000)))$(echo {A..Z} | tr ' ' '\n' | shuf -n1)"
+call POST /customers/me/kyc "$TOKEN" "{\"documentType\":\"PAN\",\"documentNumber\":\"$PAN\"}" | jq -c '{status}'
+ADMIN=$(call POST /auth/login "" "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\"}" | jq -r .accessToken)
+CUSTOMER_ID=$(call GET /customers/me "$TOKEN" | jq -r .id)
+sleep 2 # no document uploaded → the AI verifier refers it to a person; the KYC officer verifies
+call PATCH "/customers/$CUSTOMER_ID/kyc" "$ADMIN" '{"status":"VERIFIED","note":"Smoke test: verified by officer"}' | jq -c '{kyc: .kyc.status}'
+
 say "Quote HEALTH ₹5L / 1y / age 30"
 QUOTE=$(call POST /quotes "$TOKEN" '{"productCode":"HEALTH","sumInsured":500000,"termMonths":12,"applicant":{"age":30}}')
 echo "$QUOTE" | jq -c '{id, premium: .premium.totalPremium}'

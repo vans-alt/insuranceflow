@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from './auth/AuthContext.jsx';
 import Layout from './components/Layout.jsx';
 import Landing from './pages/Landing.jsx';
+import Verify from './pages/Verify.jsx';
 import Login from './pages/Login.jsx';
 import Register from './pages/Register.jsx';
 import ClientDashboard from './pages/client/ClientDashboard.jsx';
@@ -15,6 +16,8 @@ import AdminDashboard from './pages/admin/AdminDashboard.jsx';
 import ClaimsReview from './pages/admin/ClaimsReview.jsx';
 import Customers from './pages/admin/Customers.jsx';
 import AdminDocuments from './pages/admin/AdminDocuments.jsx';
+import Applications from './pages/admin/Applications.jsx';
+import AiControls from './pages/admin/AiControls.jsx';
 
 function RequireRole({ role, children }) {
   const { user } = useAuth();
@@ -29,6 +32,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<Landing />} />
+      <Route path="/verify" element={<Verify />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
 
@@ -44,6 +48,8 @@ export default function App() {
       <Route path="/admin/claims" element={<RequireRole role="ADMIN"><ClaimsReview /></RequireRole>} />
       <Route path="/admin/customers" element={<RequireRole role="ADMIN"><Customers /></RequireRole>} />
       <Route path="/admin/documents" element={<RequireRole role="ADMIN"><AdminDocuments /></RequireRole>} />
+      <Route path="/admin/applications" element={<RequireRole role="ADMIN"><Applications /></RequireRole>} />
+      <Route path="/admin/ai" element={<RequireRole role="ADMIN"><AiControls /></RequireRole>} />
 
       <Route path="*" element={<Navigate to={home} replace />} />
     </Routes>

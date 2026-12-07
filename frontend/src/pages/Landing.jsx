@@ -118,6 +118,7 @@ export default function Landing() {
             <button className="navlink" onClick={() => go('/app/quote')}>Premium calculator</button>
             <a href="#claims">Claims</a>
             <button className="navlink" onClick={() => go('/app/policies')}>Track policy</button>
+            <Link className="navlink" to="/verify">Verify a policy</Link>
             {home ? <Link className="btn nav-cta" to={home}>My account</Link> : (
               <>
                 <Link className="navlink" to="/register">Register</Link>
@@ -209,7 +210,7 @@ export default function Landing() {
         <div className="wrap foot-grid">
           <div><div className="brand">Insure<span>Flow</span></div><p className="small">Health, motor, life and travel cover — quoted in seconds, claimed without the paperwork chase.</p></div>
           <div><h4>Plans</h4><a href="#plans">Health Shield</a><a href="#plans">Motor Secure</a><a href="#plans">Term Life Protect</a><a href="#plans">Travel Guard</a></div>
-          <div><h4>Help</h4><a href="#claims">File a claim</a><Link to="/login">Login</Link><Link to="/register">Register</Link></div>
+          <div><h4>Help</h4><Link to="/verify">Verify a policy document</Link><a href="#claims">File a claim</a><Link to="/login">Login</Link><Link to="/register">Register</Link></div>
         </div>
         <div className="wrap small foot-note">InsureFlow is a demonstration application. It is not a licensed insurer and does not sell real policies. Premiums and cover shown are illustrative.</div>
       </footer>

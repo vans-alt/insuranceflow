@@ -124,6 +124,16 @@ class FileClaimArgs(BaseModel):
     description: str = Field(..., min_length=20, max_length=2000)
 
 
+class CoverageArgs(BaseModel):
+    policy_id: str = Field(..., description="policy id or policy number")
+    claim_type: str = Field(..., description="same codes as file_claim")
+    incident_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    amount: float = Field(..., gt=0)
+    cause: str = Field("OTHER", pattern=r"^(ACCIDENT|ILLNESS|OTHER)$", description="ACCIDENT skips the 30-day illness waiting period")
+    condition: Optional[str] = Field(None, max_length=300, description="diagnosis or procedure, e.g. 'cataract surgery'")
+    pre_existing: bool = False
+
+
 class ClaimListArgs(BaseModel):
     status: Literal["SUBMITTED", "UNDER_REVIEW", "APPROVED", "REJECTED", "PAID"] = "UNDER_REVIEW"
 
@@ -221,6 +231,12 @@ def build_tools(knowledge_search: Callable[..., list[dict]]) -> list[Tool]:
         Tool("purchase_policy", "Create a policy from a quote (status PENDING_PAYMENT; the user pays separately in the Payments page). Requires user confirmation.", PurchaseArgs, frozenset({CLIENT}), Risk.WRITE,
              lambda gw, p, a: gw.call(p, "POST", "/policies", json={"quoteId": a.quote_id}),
              confirm_template="Buy policy from quote {quote_id}"),
+        Tool("check_coverage", "Check whether an incident would be covered by a policy BEFORE filing a claim: policy in force, "
+             "incident in the cover period, claim type, waiting periods, cover left. Returns each check with the wording section "
+             "to quote (then use search_knowledge for that clause). Indicative only.", CoverageArgs, BOTH, Risk.READ,
+             lambda gw, p, a: gw.call(p, "POST", f"/policies/{a.policy_id}/coverage-check", json={
+                 "claimType": a.claim_type, "incidentDate": a.incident_date, "amount": a.amount, "cause": a.cause,
+                 "condition": a.condition, "preExisting": a.pre_existing})),
         Tool("list_my_claims", "List the signed-in customer's claims.", NoArgs, frozenset({CLIENT}), Risk.READ,
              lambda gw, p, a: gw.call(p, "GET", "/claims")),
         Tool("get_claim", "Get one claim with its full timeline.", IdArgs, BOTH, Risk.READ,

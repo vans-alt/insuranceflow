@@ -54,6 +54,21 @@ Needs Docker with ~6 GB RAM. Local dev of one service: `cd services/x && npm ins
 | `infra/` | shared Node Dockerfile, DB init scripts, `infra/azure/` deployment (gpt-oss endpoint, Blob, VM + HTTPS) |
 | `scripts/smoke-test.sh` | E2E happy path |
 
+## AI decisions, with people in the loop
+| Step | What happens automatically | What a person decides |
+|---|---|---|
+| **KYC** (upload ID → verify) | document checks (edited file, specimen, checksum, number/name/DOB match, expiry) + history (claims, fraud, industry registry) → clean = verified, forged/expired/someone else's/confirmed fraud = rejected | anything unclear (photos, warnings, mixed history); any decision can be overridden |
+| **Application** (underwriting) | low risk (good city, age, cover, clean history) = approved | referred applications: approve or decline |
+| **Claim** | AI reads the documents and recommends; small clean claims (≤ ₹25k) can be auto-approved | every rejection; ₹1–5 lakh by one officer; **> ₹5 lakh by two different approvers** |
+| **Guardrails** | prompt validation, record-access guard, PII masking, audit trail, LLM validation (`make validate-llm`) | — |
+
+**Also:** coverage check before claiming (with the policy clause), public policy verification at `/verify`, a
+validation report on every uploaded document, the KYC rulebook in RAG (rule cited for every KYC finding), and an AI
+quote explainer + cover comparison — see [ADR-0007](docs/adr/0007-coverage-verification-document-validation.md).
+
+Try every path with the sample data (genuine and fake documents): `make seed` — see [sample-data/README.md](sample-data/README.md)
+and [ADR-0006](docs/adr/0006-kyc-underwriting-approval-tiers.md).
+
 ## Deploy to Azure
 ```bash
 source infra/azure/config.env   # set SUFFIX, regions, GPU SKU first

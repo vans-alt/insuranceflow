@@ -39,6 +39,10 @@ Users: **CLIENT** (customers) and **ADMIN** (claims/KYC operations). The AI agen
 6. **New events** must be added to `docs/events.md` first.
 7. **Never commit secrets**; config comes from env (`.env.example` documents every variable). `infra/azure/.llm.env` and `.secrets.env` are local-only.
 8. **Documents**: only document-service touches Blob Storage. RAG chunks carry `visibility`/`owner_id` and every vector search filters by the caller — never filter after retrieval.
+9. **Humans decide the hard calls** (ADR-0005/0006): the AI never rejects a claim; KYC is auto-rejected only on hard
+   document evidence or confirmed fraud; underwriting never declines automatically; claims above ₹5 lakh need two
+   different approvers; KYC must be VERIFIED to buy a policy and before a claim is approved. Raw ID numbers never leave
+   customer-service (use `kycHash`), and KYC documents are never indexed into RAG.
 
 ## Code style
 - Node: CommonJS, Express 4 via `require('@insure/common').express`, zod for validation, `asyncHandler` on every async route, throw `AppError`.

@@ -92,3 +92,39 @@ test('evidence blob names are safe and live under the customer folder (never re-
   assert.ok(!isImportCandidate(n));
   assert.ok(EVIDENCE_CATEGORIES.MEDICAL_REPORT && EVIDENCE_CATEGORIES.ACCIDENT_REPORT && EVIDENCE_CATEGORIES.FIR);
 });
+
+const { verificationCode, verifyCode, maskName } = require('../src/model');
+test('policy verification codes are deterministic, secret-bound and typo-tolerant on format', () => {
+  const c = verificationCode('POL-HEALTH-2026-123456', 's3cret');
+  assert.match(c, /^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+  assert.equal(verificationCode('pol-health-2026-123456', 's3cret'), c);
+  assert.notEqual(verificationCode('POL-HEALTH-2026-123456', 'other'), c);
+  assert.notEqual(verificationCode('POL-HEALTH-2026-123457', 's3cret'), c);
+  assert.ok(verifyCode('POL-HEALTH-2026-123456', c.toLowerCase().replace('-', ' '), 's3cret'));
+  assert.ok(!verifyCode('POL-HEALTH-2026-123456', 'AAAAA-AAAAA', 's3cret'));
+  assert.ok(!verifyCode('POL-HEALTH-2026-123456', '', 's3cret'));
+  assert.equal(maskName('Ananya Sharma'), 'A***** S*****');
+});
+
+test('schedule model prints the verification block', () => {
+  const m = scheduleModel({ policy: { policyNumber: 'POL-HEALTH-2026-1', status: 'ACTIVE', productCode: 'HEALTH', sumInsured: 1, premium: 1, termMonths: 12, coverage: [] },
+    customer: { fullName: 'A B' }, verification: { code: 'ABCDE-FGHJK', url: 'https://x/verify' } });
+  const v = m.sections.find((s) => s.heading === 'Verify this policy');
+  assert.deepEqual(v.rows[0], ['Verification code', 'ABCDE-FGHJK']);
+});
+
+const { validationStatus, mergeChecks, uploadChecks } = require('../src/model');
+test('document validation status and upload checks', () => {
+  const pass = { code: 'X', status: 'PASS' };
+  assert.equal(validationStatus([pass]), 'PENDING');
+  assert.equal(validationStatus([pass], { aiChecked: true }), 'VALID');
+  assert.equal(validationStatus([pass], { aiChecked: true, contentType: 'image/jpeg' }), 'NEEDS_REVIEW');
+  assert.equal(validationStatus([pass, { code: 'T', status: 'WARN' }], { aiChecked: true }), 'SUSPICIOUS');
+  assert.equal(validationStatus([pass, { code: 'E', status: 'FAIL' }]), 'INVALID');
+  assert.deepEqual(mergeChecks([{ code: 'A', status: 'PASS' }], [{ code: 'A', status: 'FAIL' }, { code: 'B', status: 'PASS' }]).map((c) => c.status), ['FAIL', 'PASS']);
+  const buf = Buffer.from('%PDF-1.4 hello');
+  assert.equal(uploadChecks({ contentType: 'application/pdf', buf, duplicates: [], ownerId: 'u1' }).find((c) => c.code === 'DUPLICATE').status, 'PASS');
+  assert.equal(uploadChecks({ contentType: 'application/pdf', buf, duplicates: [{ owner_id: 'u2', claim_number: 'CLM-9' }], ownerId: 'u1' }).find((c) => c.code === 'DUPLICATE').status, 'FAIL');
+  assert.equal(uploadChecks({ contentType: 'application/pdf', buf, duplicates: [{ owner_id: 'u1', claim_id: 'c9', claim_number: 'CLM-9' }], ownerId: 'u1', claimId: 'c1' }).find((c) => c.code === 'DUPLICATE').status, 'WARN');
+  assert.equal(uploadChecks({ contentType: 'application/pdf', buf: Buffer.from('%PDF /Encrypt'), ownerId: 'u1' }).find((c) => c.code === 'ENCRYPTED').status, 'WARN');
+});

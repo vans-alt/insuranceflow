@@ -36,6 +36,16 @@ Say "Gateway health"
 Say "Register $email"
 $token = (Call POST "/auth/register" -Body @{ fullName = "Smoke Tester"; email = $email; password = "Smoke@1234" }).accessToken
 
+Say "Profile + KYC (KYC must be VERIFIED before buying)"
+Call PUT "/customers/me" $token @{ dob = "1994-05-10"; phone = "9876501234"; gender = "FEMALE"; address = @{ line1 = "1 FC Road"; city = "Pune"; state = "MH"; postalCode = "411004" } } | Out-Null
+$pan = "ABCPT{0:D4}{1}" -f (Get-Random -Maximum 10000), [char](Get-Random -Minimum 65 -Maximum 91)
+Call POST "/customers/me/kyc" $token @{ documentType = "PAN"; documentNumber = $pan } | Out-Null
+$admin = (Call POST "/auth/login" -Body @{ email = $AdminEmail; password = $AdminPassword }).accessToken
+$customerId = (Call GET "/customers/me" $token).id
+Start-Sleep -Seconds 2
+Call PATCH "/customers/$customerId/kyc" $admin @{ status = "VERIFIED"; note = "Smoke test: verified by officer" } | Out-Null
+Write-Host "KYC verified"
+
 Say "Quote HEALTH 5L / 1y / age 30"
 $quote = Call POST "/quotes" $token @{ productCode = "HEALTH"; sumInsured = 500000; termMonths = 12; applicant = @{ age = 30 } }
 Write-Host "quote $($quote.id)  premium $($quote.premium.totalPremium)"

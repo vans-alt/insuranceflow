@@ -41,6 +41,15 @@ async function migrate() {
       created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
       PRIMARY KEY (document_id, version)
     );
+    -- Validation report per uploaded document (ADR-0007): upload-time checks + checks posted by the AI (document.validated).
+    CREATE TABLE IF NOT EXISTS document_validations (
+      document_id UUID PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+      status      VARCHAR(16) NOT NULL,
+      checks      JSONB NOT NULL DEFAULT '[]',
+      ai_checked  BOOLEAN NOT NULL DEFAULT false,
+      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS idx_documents_source_hash ON documents(source_hash);
   `);
 }
 

@@ -68,12 +68,13 @@ class InMemoryStore:
     def has_doc(self, doc_id: str, version: int) -> bool:
         return any(c.get("doc_id") == doc_id and c.get("version") == version for _, c in self.items)
 
-    def search(self, query: str, k: int, owner_id: str | None = None, include_public: bool = True) -> list[dict]:
+    def search(self, query: str, k: int, owner_id: str | None = None, include_public: bool = True,
+               doc_id: str | None = None) -> list[dict]:
         q = self.embedder.embed([query])[0]
         qn = math.sqrt(sum(x * x for x in q)) or 1
         scored = [
             (sum(a * b for a, b in zip(q, v)) / (qn * (math.sqrt(sum(x * x for x in v)) or 1)), c)
-            for v, c in self.items if _visible(c, owner_id, include_public)
+            for v, c in self.items if _visible(c, owner_id, include_public) and (doc_id is None or c.get("doc_id") == doc_id)
         ]
         scored.sort(key=lambda x: x[0], reverse=True)
         return [{**c, "score": s} for s, c in scored[:k]]
@@ -118,7 +119,9 @@ class QdrantStore:
         flt = Filter(must=[self._match("doc_id", doc_id), self._match("version", version)])
         return self.client.count(self.collection, count_filter=flt, exact=True).count > 0
 
-    def search(self, query: str, k: int, owner_id: str | None = None, include_public: bool = True) -> list[dict]:
+    def search(self, query: str, k: int, owner_id: str | None = None, include_public: bool = True,
+               doc_id: str | None = None) -> list[dict]:
+        """`doc_id` narrows the search to one document (e.g. "kb:kyc-rules.md") — applied inside the vector query."""
         from qdrant_client.models import Filter
 
         should = []
@@ -128,8 +131,9 @@ class QdrantStore:
             should.append(Filter(must=[self._match("visibility", PRIVATE), self._match("owner_id", owner_id)]))
         if not should:
             return []
+        flt = Filter(should=should, must=[self._match("doc_id", doc_id)]) if doc_id else Filter(should=should)
         res = self.client.query_points(self.collection, query=self.embedder.embed([query])[0], limit=k,
-                                       with_payload=True, query_filter=Filter(should=should))
+                                       with_payload=True, query_filter=flt)
         return [{**p.payload, "score": p.score} for p in res.points]
 
 

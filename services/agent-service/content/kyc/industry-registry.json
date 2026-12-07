@@ -1,0 +1,27 @@
+{
+  "description": "SIMULATED industry fraud registry (like an insurance information bureau). Keyed by sha256('TYPE:NUMBER'), the same hash customer-service stores, so raw ID numbers are never shared. Sample data only.",
+  "records": {
+    "ee77aae4f16873dfce626f2bd1cea26b6a1c5cdd86eaff0c2aada1273c2d3cb2": [
+      {
+        "type": "CLAIM_REJECTED",
+        "insurer": "Konkan Health Insurance (sample)",
+        "year": 2023,
+        "detail": "pre-existing disease not disclosed"
+      },
+      {
+        "type": "CLAIM_REJECTED",
+        "insurer": "Narmada Assurance (sample)",
+        "year": 2025,
+        "detail": "hospital bills could not be verified"
+      }
+    ],
+    "4cc2a6baf069bbd961ef3b99fc2ee1aee3e39777bb2737f04ca4304fc1eec1a7": [
+      {
+        "type": "FRAUD_CONFIRMED",
+        "insurer": "Sahyadri General Insurance (sample)",
+        "year": 2024,
+        "detail": "staged motor accident; claim repudiated and reported"
+      }
+    ]
+  }
+}

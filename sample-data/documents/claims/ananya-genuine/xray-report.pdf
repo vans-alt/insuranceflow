@@ -1,0 +1,47 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 663 >>
+stream
+BT 0 0 0 rg /F2 15 Tf 60 782 Td (Sunrise Imaging - Radiology report) Tj ET
+BT 0 0 0 rg /F1 11 Tf 60 742 Td (Patient: Ananya Sharma    Date: 03/12/2026) Tj ET
+BT 0 0 0 rg /F1 11 Tf 60 724 Td (X-ray right wrist, AP and lateral views:) Tj ET
+BT 0 0 0 rg /F1 11 Tf 60 706 Td (Transverse fracture of the distal radius with dorsal angulation. No intra-articular extension.) Tj ET
+BT 0 0 0 rg /F1 11 Tf 60 688 Td (Post-reduction film: acceptable alignment in cast.) Tj ET
+BT 0 0 0 rg /F1 11 Tf 60 670 Td (Reported by: Dr. S. Patil, MD Radiology) Tj ET
+BT 0.5 0.5 0.5 rg /F1 8 Tf 60 42 Td (Synthetic test document - InsureFlow demo data - not a real medical record) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Title (X-ray report) /Producer (Sunrise RIS 3.1) /Creator (Sunrise RIS 3.1) /CreationDate (D:20261203144557+05'30') /ModDate (D:20261203144557+05'30') >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000257 00000 n 
+0000000971 00000 n 
+0000001068 00000 n 
+0000001170 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R /Info 7 0 R >>
+startxref
+1343
+%%EOF

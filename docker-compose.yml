@@ -157,6 +157,8 @@ services:
       DATABASE_URL: postgres://auth_user:auth_pass@postgres:5432/auth_db
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@insureflow.io}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin@12345}
+      SENIOR_ADMIN_EMAIL: ${SENIOR_ADMIN_EMAIL:-senior@insureflow.io}
+      SENIOR_ADMIN_PASSWORD: ${SENIOR_ADMIN_PASSWORD:-Senior@12345}
     depends_on:
       <<: *broker-dep
       postgres: { condition: service_healthy }
@@ -172,6 +174,10 @@ services:
       PORT: 4002
       MONGO_URL: mongodb://mongo:27017
       MONGO_DB: customer_db
+      # KYC: AI may verify clean documents and reject forged/expired ones automatically; the rest goes to a KYC officer.
+      KYC_AUTO_VERIFY: ${KYC_AUTO_VERIFY:-true}
+      KYC_AUTO_REJECT: ${KYC_AUTO_REJECT:-true}
+      KYC_AUTO_VERIFY_MIN_CONFIDENCE: ${KYC_AUTO_VERIFY_MIN_CONFIDENCE:-0.85}
     depends_on:
       <<: *broker-dep
       mongo: { condition: service_healthy }
@@ -188,6 +194,11 @@ services:
       MYSQL_URL: mysql://policy_user:policy_pass@mysql:3306/policy_db
       MYSQL_ALLOW_PUBLIC_KEY_RETRIEVAL: "true" # dev only: private docker network. Use MYSQL_SSL=true in prod.
       QUOTE_URL: http://quote-service:4004
+      CUSTOMER_URL: http://customer-service:4002
+      CLAIMS_URL: http://claims-service:4005
+      # Underwriting: score ≤ this → approved automatically; otherwise an underwriter decides. KYC required to apply.
+      UW_AUTO_APPROVE_MAX_SCORE: ${UW_AUTO_APPROVE_MAX_SCORE:-20}
+      UW_REQUIRE_KYC: ${UW_REQUIRE_KYC:-true}
     depends_on:
       <<: *broker-dep
       mysql: { condition: service_healthy }
@@ -220,6 +231,10 @@ services:
       CASSANDRA_DC: datacenter1
       CASSANDRA_KEYSPACE: claims_ks
       POLICY_URL: http://policy-service:4003
+      CUSTOMER_URL: http://customer-service:4002
+      # Approval authority: ≤ TIER1 one officer (+ straight-through), ≤ TIER2 one officer, above → two approvers.
+      CLAIM_TIER1_MAX: ${CLAIM_TIER1_MAX:-100000}
+      CLAIM_TIER2_MAX: ${CLAIM_TIER2_MAX:-500000}
       # Straight-through processing: the AI may auto-APPROVE only small, clean, high-confidence claims.
       # 0 disables it (every claim waits for a claims officer). The AI never rejects on its own.
       AUTO_APPROVE_MAX_AMOUNT: ${AUTO_APPROVE_MAX_AMOUNT:-25000}
@@ -299,6 +314,9 @@ services:
       AZURE_STORAGE_CONTAINER: ${AZURE_STORAGE_CONTAINER:-insureflow-documents}
       IMPORT_PREFIX: ${IMPORT_PREFIX:-}
       IMPORT_INTERVAL_MIN: ${IMPORT_INTERVAL_MIN:-10}
+      # Policy verification: code printed on every schedule, checked at <PUBLIC_BASE_URL>/verify
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:3000}
+      DOC_VERIFY_SECRET: ${DOC_VERIFY_SECRET:-}
       POLICY_URL: http://policy-service:4003
       CUSTOMER_URL: http://customer-service:4002
       CLAIMS_URL: http://claims-service:4005
@@ -340,6 +358,18 @@ services:
   frontend:
     build: ./frontend
     ports: ["3000:80"]
+    depends_on: [api-gateway]
+
+  # Sample scenarios (genuine/fake KYC, approved/referred applications, genuine/fake claims).
+  # Only runs on demand:  docker compose --profile seed run --rm seed
+  seed:
+    image: python:3.12-slim
+    profiles: ["seed"]
+    working_dir: /sample-data
+    volumes: ["./sample-data:/sample-data"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+    command: ["python", "seed_scenarios.py", "--api", "http://api-gateway:8080/api"]
     depends_on: [api-gateway]
 
 volumes:

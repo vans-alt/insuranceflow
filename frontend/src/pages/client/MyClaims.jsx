@@ -103,6 +103,8 @@ function ClaimWizard({ priorClaims, onCancel, onDone }) {
   const [declared, setDeclared] = useState(false);
   const [error, setError] = useState(null);
   const [progress, setProgress] = useState(null); // { claim, uploads: [{name, state}], check }
+  const [cause, setCause] = useState({ cause: 'OTHER', preExisting: false });
+  const [cover, setCover] = useState(null); // { loading } | coverage result | { error }
   const active = policies.data?.items || [];
   const policy = active.find((p) => p.id === form.policyId);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -139,6 +141,21 @@ function ClaimWizard({ priorClaims, onCancel, onDone }) {
     () => true,
     () => declared,
   ][step]();
+
+  async function checkCover() {
+    setCover({ loading: true });
+    const body = { claimType: form.claimType, incidentDate: form.incidentDate, amount: Number(form.amount), cause: cause.cause,
+      condition: form.description.slice(0, 300), preExisting: cause.preExisting };
+    try {
+      setCover(await api(`/agent/policies/${form.policyId}/coverage`, { method: 'POST', body }));
+    } catch {
+      try { // the AI service is optional: the rules alone still answer
+        setCover(await api(`/policies/${form.policyId}/coverage-check`, { method: 'POST', body }));
+      } catch (err) {
+        setCover({ error: err.message });
+      }
+    }
+  }
 
   async function submit() {
     setError(null);
@@ -218,6 +235,21 @@ function ClaimWizard({ priorClaims, onCancel, onDone }) {
           <Field label="Describe what happened" hint={`${form.description.trim().length}/20 characters minimum — dates, diagnosis or how the damage happened`}>
             <textarea rows={5} value={form.description} onChange={set('description')} />
           </Field>
+          {['HEALTH', 'TRAVEL'].includes(policy.productCode) && (
+            <div className="row">
+              <Field label="What caused it?">
+                <select value={cause.cause} onChange={(e) => setCause({ ...cause, cause: e.target.value })}>
+                  <option value="ACCIDENT">An accident / injury</option><option value="ILLNESS">An illness</option><option value="OTHER">Something else</option>
+                </select>
+              </Field>
+              {policy.productCode === 'HEALTH' && <label className="check" style={{ alignSelf: 'end', marginBottom: 12 }}><input type="checkbox" checked={cause.preExisting} onChange={(e) => setCause({ ...cause, preExisting: e.target.checked })} /> I had this condition before buying the policy</label>}
+            </div>
+          )}
+          <div className="cover-check">
+            <button type="button" className="btn sm ghost" disabled={!canNext || cover?.loading} onClick={checkCover}>{cover?.loading ? 'Checking your policy…' : 'Check my cover first'}</button>
+            <span className="muted small">Optional — see if this is covered and which policy clause applies, before you upload anything.</span>
+          </div>
+          {cover && !cover.loading && <CoverResult r={cover} />}
         </div>
       )}
 
@@ -343,6 +375,31 @@ function Submitted({ progress, onDone }) {
   );
 }
 
+const CLIENT_DOC_LABEL = { VALID: 'Checked', PENDING: 'Checking', NEEDS_REVIEW: 'Team review', SUSPICIOUS: 'Under review', INVALID: 'Under review' };
+const VERDICT = { COVERED: ['ok', 'Looks covered'], PARTLY_COVERED: ['warn', 'Partly covered'], NOT_COVERED: ['bad', "Doesn't look covered"] };
+
+function CoverResult({ r }) {
+  if (r.error) return <ErrorNote error={r.error} />;
+  const [tone, label] = VERDICT[r.verdict] || ['warn', r.verdict];
+  return (
+    <div className={`precheck ${tone}`}>
+      <strong>{label}</strong>{r.maxPayable > 0 && <span className="small"> · up to {inr(r.maxPayable)} may be payable</span>}
+      {r.explanation && <p className="small" style={{ margin: '6px 0' }}>{r.explanation}</p>}
+      <ul className="cover-checks">
+        {r.checks.map((c) => (
+          <li key={c.code} className={c.status.toLowerCase()}>
+            <span>{{ PASS: '✓', WARN: '!', FAIL: '✗' }[c.status]}</span>
+            <div><strong>{c.label}</strong> — {c.detail}
+              {c.wording && <details><summary className="small">Policy wording: {c.wording.heading}</summary><p className="small quote-clause">{c.wording.text}</p></details>}
+            </div>
+          </li>
+        ))}
+      </ul>
+      <p className="small muted" style={{ margin: 0 }}>Indicative check — the final decision is made on your claim and documents. You can still file the claim.</p>
+    </div>
+  );
+}
+
 function Precheck({ result }) {
   if (!result) return <p className="muted small">Not checked yet.</p>;
   const ok = result.status === 'DOCUMENTS_COMPLETE';
@@ -363,7 +420,7 @@ function Precheck({ result }) {
 
 /* ───────────────────────────── claim detail ───────────────────────────── */
 const TRACK = ['SUBMITTED', 'UNDER_REVIEW', 'DECIDED', 'PAID'];
-const EVENT_LABEL = { FILED: 'Claim filed', DOCUMENTS_CHECKED: 'Documents checked', STATUS_UNDER_REVIEW: 'Under review', STATUS_APPROVED: 'Approved', STATUS_REJECTED: 'Not approved', STATUS_PAID: 'Paid' };
+const EVENT_LABEL = { SENIOR_REVIEW: 'Senior review', FILED: 'Claim filed', DOCUMENTS_CHECKED: 'Documents checked', STATUS_UNDER_REVIEW: 'Under review', STATUS_APPROVED: 'Approved', STATUS_REJECTED: 'Not approved', STATUS_PAID: 'Paid' };
 
 function ClaimDetail({ id, onChange }) {
   const claim = useApi(`/claims/${id}`, [id]);
@@ -438,8 +495,8 @@ function ClaimDetail({ id, onChange }) {
         <ul className="list files">
           {items.map((d) => (
             <li key={d.id}>
-              <span><span className="file-ico">{d.contentType === 'application/pdf' ? 'PDF' : 'IMG'}</span> {d.originalName || d.title}<br /><span className="muted small">{CATEGORY[d.category] || 'Document'} · {day(d.createdAt)}</span></span>
-              <button className="link" onClick={() => download(`/documents/${d.id}/download`, d.originalName)}>Download</button>
+              <span><span className="file-ico">{d.contentType === 'application/pdf' ? 'PDF' : 'IMG'}</span> {d.originalName || d.title}<br /><span className="muted small">{CATEGORY[d.category] || 'Document'} · {day(d.createdAt)}{d.validation && ` · ${d.validation.message}`}</span></span>
+              <span className="row">{d.validation && <Badge value={`DOC_${d.validation.status}`} label={CLIENT_DOC_LABEL[d.validation.status]} />}<button className="link" onClick={() => download(`/documents/${d.id}/download`, d.originalName)}>Download</button></span>
             </li>
           ))}
         </ul>

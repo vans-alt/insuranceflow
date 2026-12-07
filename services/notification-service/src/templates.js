@@ -5,6 +5,8 @@ const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { maximumFractionDigi
 const TEMPLATES = {
   'user.registered': (d) => ({ to: d.userId, subject: 'Welcome to InsureFlow', body: `Hi ${d.fullName}, your account is ready. Complete your KYC to buy a policy.` }),
   'customer.kyc_updated': (d) => ({ to: d.customerId, subject: `KYC ${d.status.toLowerCase()}`, body: d.status === 'VERIFIED' ? 'Your KYC is verified.' : `Your KYC was rejected: ${d.note || 'please resubmit'}.` }),
+  'policy.referred': (d) => ({ to: d.customerId, subject: `Application ${d.policyNumber} in review`, body: 'Thanks for applying. An underwriter is reviewing your application — usually within one working day. You can pay once it is approved.' }),
+  'policy.declined': (d) => ({ to: d.customerId, subject: `Application ${d.policyNumber} not approved`, body: `We're unable to offer this cover. ${d.note || ''}`.trim() }),
   'policy.created': (d) => ({ to: d.customerId, subject: `Policy ${d.policyNumber} created`, body: `Pay ${inr(d.premium)} within 15 days to activate your policy.` }),
   'payment.completed': (d) => ({ to: d.customerId, subject: 'Payment received', body: `We received ${inr(d.amount)} for policy ${d.policyNumber}.` }),
   'policy.activated': (d) => ({ to: d.customerId, subject: `Policy ${d.policyNumber} is active`, body: `Cover runs from ${d.startDate} to ${d.endDate}.` }),

@@ -139,3 +139,15 @@ class SessionStore:
             "INSERT INTO audit (session_id, user_id, role, tool, args_redacted, outcome, duration_ms, created_at) VALUES (?,?,?,?,?,?,?,?)",
             (session_id, user_id, role, tool, args_redacted, outcome, duration_ms, time.time()),
         )
+
+    def list_audit(self, limit: int = 100, outcome: str | None = None, user_id: str | None = None) -> list[dict]:
+        where, params = [], []
+        if outcome:
+            where.append("outcome LIKE ?")
+            params.append(f"{outcome}%")
+        if user_id:
+            where.append("user_id = ?")
+            params.append(user_id)
+        sql = "SELECT * FROM audit" + (f" WHERE {' AND '.join(where)}" if where else "") + " ORDER BY id DESC LIMIT ?"
+        rows = self._exec(sql, (*params, max(1, min(limit, 500)))).fetchall()
+        return [dict(r) for r in rows]

@@ -57,6 +57,8 @@ class DocumentIndexer:
 
     async def index(self, meta: dict[str, Any]) -> int:
         doc_id, version = meta["documentId"], int(meta["version"])
+        if meta.get("docType") == "KYC_DOCUMENT":
+            return 0  # identity documents are never searchable
         if (meta.get("contentType") or "application/pdf") != "application/pdf":
             return 0  # photos etc. have no text layer; the claim assessor lists them as evidence instead
         if self.store.has_doc(doc_id, version):

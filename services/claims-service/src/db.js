@@ -39,6 +39,7 @@ const SCHEMA = [
 const MIGRATIONS = [
   `ALTER TABLE ${KS}.claims_by_id ADD (ai_recommendation text, ai_confidence double, ai_suggested_amount decimal,
      ai_summary text, ai_assessment text, ai_missing_documents list<text>, ai_questions list<text>, ai_assessed_at timestamp)`,
+  `ALTER TABLE ${KS}.claims_by_id ADD (first_approved_by text, first_approved_at timestamp, first_approved_amount decimal, first_approval_note text)`,
 ];
 
 async function connect(logger) {

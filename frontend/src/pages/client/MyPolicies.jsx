@@ -64,11 +64,14 @@ export default function MyPolicies() {
               <table className="kv">
                 <tbody>
                   <tr><td>Status</td><td><Badge value={selected.status} /></td></tr>
+                  {selected.underwriting && <tr><td>Application</td><td>{{ APPROVED: 'Approved', IN_REVIEW: 'Being reviewed by an underwriter', DECLINED: 'Not approved' }[selected.underwriting.decision]}</td></tr>}
                   <tr><td>Sum insured</td><td>{inr(selected.sumInsured)}</td></tr>
                   <tr><td>Premium</td><td>{inr(selected.premium)}</td></tr>
                   <tr><td>Period</td><td>{day(selected.startDate)} → {day(selected.endDate)}</td></tr>
                 </tbody>
               </table>
+              {selected.status === 'PENDING_UNDERWRITING' && <div className="precheck warn"><strong>Your application is being reviewed.</strong><p className="small" style={{ margin: '4px 0 0' }}>An underwriter checks applications that need a closer look — usually within one working day. You'll be able to pay once it's approved.</p></div>}
+              {selected.status === 'DECLINED' && <div className="precheck bad"><strong>We're unable to offer this cover.</strong><p className="small" style={{ margin: '4px 0 0' }}>You haven't been charged. Contact us if you'd like to discuss other options.</p></div>}
               <h4>Coverage</h4>
               <ul className="bullets">{(selected.coverage || []).map((c) => <li key={c}>{c}</li>)}</ul>
               <h4>Documents</h4>
@@ -78,6 +81,9 @@ export default function MyPolicies() {
                   : <span className="muted small">{selected.status === 'PENDING_PAYMENT' ? 'Your policy schedule is issued once the premium is paid.' : 'Your policy schedule is being generated…'}</span>}
                 {docs.wording && <button className="btn sm ghost" onClick={() => getPdf(docs.wording)}>Policy wording</button>}
               </div>
+              {docs.schedule?.verificationCode && (
+                <p className="small muted">Verification code <strong className="mono">{docs.schedule.verificationCode}</strong> — a hospital or bank can confirm this policy at <a href={`/verify?policy=${selected.policyNumber}&code=${docs.schedule.verificationCode}`} target="_blank" rel="noreferrer">insureflow/verify</a>.</p>
+              )}
               <h4>History</h4>
               <ul className="timeline">{selected.history.map((h, i) => <li key={i}><strong>{h.to_status}</strong> <span className="muted small">{new Date(h.created_at).toLocaleString('en-IN')} · {h.reason}</span></li>)}</ul>
               {['ACTIVE', 'PENDING_PAYMENT'].includes(selected.status) && <button className="btn ghost danger" onClick={() => cancel(selected.id)}>Cancel policy</button>}

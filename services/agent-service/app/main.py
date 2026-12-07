@@ -5,10 +5,15 @@ POST /agent/actions/{id}/confirm     human-in-the-loop approval of a WRITE tool 
 POST /agent/actions/{id}/reject
 GET  /agent/sessions/{id}            transcript
 POST /agent/knowledge/reindex        (ADMIN) rebuild RAG index (knowledge/*.md + document-service PDFs)
+POST /agent/claims/{id}/assess       AI claim check now (admin: full result; claimant: missing documents only)
+GET  /agent/llm/validate?live=       (ADMIN) validate the LLM endpoint, key, deployment, JSON output
+GET  /agent/audit                    (ADMIN) AI record-access & prompt-validation audit trail
 
 Background tasks (lifespan):
   • RabbitMQ consumer for `document.published` → index the PDF (rag/documents.py)
   • one-off backfill of documents published before this service's queue existed
+  • `fraud.scored` / claim evidence → AI claim assessment (app/claims.py) → `claim.assessed`
+  • `customer.kyc_submitted` → AI KYC verification (app/kyc.py) → `kyc.assessed`
 """
 from __future__ import annotations
 
@@ -27,6 +32,11 @@ from harness.loop import AgentHarness
 from harness.memory import SessionStore
 from harness.tools import Gateway, ToolRegistry, build_tools
 from app.claims import ClaimAssessor, check_access
+from app.kyc import KycVerifier
+from app.coverage import coverage_with_clauses
+from app.quotes import explain_quote
+from app.llm_check import validate as validate_llm, validate_config
+from harness.access import AccessAudit
 from harness.tools import ToolError
 from rag.documents import DocumentIndexer
 from rag.embeddings import get_embedder
@@ -132,16 +142,22 @@ async def lifespan(_app: FastAPI):
                                                  max_tokens=max(settings.max_output_tokens, 2000),
                                                  debounce_s=float(os.getenv("CLAIM_ASSESS_DEBOUNCE_S", "8")))
 
+    audit = state["audit"] = AccessAudit(harness.memory)
+    kyc = state["kyc"] = KycVerifier(harness.gateway, harness.client, settings.model, publish, audit=audit, store=state["store"])
+
     async def on_event(evt: dict) -> None:
         if evt.get("type") == "document.published":
             await indexer.handle_event(evt)
+        if evt.get("type") == "customer.kyc_submitted":
+            await kyc.handle_event(evt)
+            return
         await assessor.handle_event(evt)
 
     tasks = []
     if settings.rabbitmq_url:
         from .events import consume
 
-        tasks.append(asyncio.create_task(consume(settings.rabbitmq_url, ["document.published", "fraud.scored"], on_event)))
+        tasks.append(asyncio.create_task(consume(settings.rabbitmq_url, ["document.published", "fraud.scored", "customer.kyc_submitted"], on_event)))
         if settings.document_backfill:
             tasks.append(asyncio.create_task(_backfill(indexer)))
     log.info("agent ready provider=%s model=%s tool_mode=%s", settings.llm_provider, settings.model, settings.llm_tool_mode)
@@ -166,7 +182,58 @@ async def health():
     return {"status": "ok", "service": "agent-service", "provider": settings.llm_provider, "model": settings.model,
             "llm_configured": bool(h and h.client is not None),
             "tool_mode": getattr(h.client, "tool_mode", "native") if h and h.client else None,
-            "knowledge_chunks": state["store"].count() if "store" in state else 0}
+            "knowledge_chunks": state["store"].count() if "store" in state else 0,
+            "llm_config": {c["code"]: c["status"] for c in validate_config(settings)}}
+
+
+def require_admin(p: Principal) -> None:
+    if p.role != "ADMIN":
+        raise HTTPException(403, "Admins only")
+
+
+class CoverageIn(BaseModel):
+    claimType: str = Field(..., max_length=40)
+    incidentDate: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    amount: float = Field(..., gt=0)
+    cause: str = Field("OTHER", pattern=r"^(ACCIDENT|ILLNESS|OTHER)$")
+    condition: Optional[str] = Field(None, max_length=300)
+    preExisting: bool = False
+
+
+@app.post("/agent/policies/{policy_id}/coverage")
+async def coverage(policy_id: str, body: CoverageIn, p: Principal = Depends(current_principal)):
+    """Coverage validation + the governing policy-wording clauses (RAG) + a plain explanation."""
+    h = state["harness"]
+    try:
+        return await coverage_with_clauses(h.gateway, state["store"], p, policy_id, body.model_dump(exclude_none=True), h.client, settings.model)
+    except ToolError as exc:
+        code = int(str(exc)[:3]) if str(exc)[:3].isdigit() else 502
+        raise HTTPException(code if code in (400, 403, 404, 409, 422) else 502, str(exc)[5:] or "Coverage check failed") from exc
+
+
+@app.post("/agent/quotes/{quote_id}/explain")
+async def quote_explain(quote_id: str, p: Principal = Depends(current_principal)):
+    """Plain-language explanation of a quote, grounded in the product's policy wording (the price comes from quote-service)."""
+    h = state["harness"]
+    try:
+        return await explain_quote(h.gateway, state["store"], p, quote_id, h.client, settings.model)
+    except ToolError as exc:
+        code = int(str(exc)[:3]) if str(exc)[:3].isdigit() else 502
+        raise HTTPException(code if code in (403, 404, 410) else 502, "Quote not found" if code in (403, 404) else "Could not explain the quote") from exc
+
+
+@app.get("/agent/llm/validate")
+async def llm_validate(live: bool = False, p: Principal = Depends(current_principal)):
+    """Config checks always; `live=true` also sends three tiny requests to the deployment."""
+    require_admin(p)
+    h = state.get("harness")
+    return await validate_llm(settings, h.client if h else None, live=live)
+
+
+@app.get("/agent/audit")
+async def audit_trail(limit: int = 100, outcome: Optional[str] = None, p: Principal = Depends(current_principal)):
+    require_admin(p)
+    return {"items": state["harness"].memory.list_audit(limit, outcome)}
 
 
 @app.post("/agent/chat")

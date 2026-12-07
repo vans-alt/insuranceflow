@@ -39,7 +39,7 @@ async def current_principal(authorization: str = Header(default="")) -> Principa
 
 def system_principal(service: str = "agent-service") -> Principal:
     """Short-lived service identity (like `systemToken` in @insure/common) for event-driven background work
-    with no end-user in the loop — used ONLY by the document indexer, never for tool calls in a chat turn."""
+    with no end-user in the loop — used only by background work (document indexer, AI claim assessment, KYC verification) — never for tool calls in a chat turn."""
     now = int(time.time())
     token = jwt.encode({"sub": f"svc:{service}", "role": "ADMIN", "name": service, "iss": settings.jwt_issuer,
                         "iat": now, "exp": now + 120}, settings.jwt_secret, algorithm="HS256")
