@@ -1,0 +1,78 @@
+# Builds a Docker image for every InsureFlow microservice and pushes it to Docker Hub.
+#
+# One-time setup (GitHub repo → Settings → Secrets and variables → Actions → New repository secret):
+#   DOCKERHUB_USERNAME = your Docker Hub username
+#   DOCKERHUB_TOKEN    = a Docker Hub access token (Account settings → Personal access tokens, Read & Write)
+#
+# Runs when:
+#   - you push to main            → tags :latest and :sha-<short-commit>
+#   - you push a tag like v1.0.0  → also tags :1.0.0 and :1.0
+#   - you click "Run workflow" on the Actions tab
+# Pull requests only BUILD (to prove the Dockerfiles work); they never push.
+
+name: docker-publish
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false            # one broken service doesn't cancel the other 11
+      matrix:
+        include:
+          - { service: api-gateway,          dockerfile: services/api-gateway/Dockerfile,          context: . }
+          - { service: auth-service,         dockerfile: services/auth-service/Dockerfile,         context: . }
+          - { service: customer-service,     dockerfile: services/customer-service/Dockerfile,     context: . }
+          - { service: policy-service,       dockerfile: services/policy-service/Dockerfile,       context: . }
+          - { service: quote-service,        dockerfile: services/quote-service/Dockerfile,        context: . }
+          - { service: claims-service,       dockerfile: services/claims-service/Dockerfile,       context: . }
+          - { service: payment-service,      dockerfile: services/payment-service/Dockerfile,      context: . }
+          - { service: notification-service, dockerfile: services/notification-service/Dockerfile, context: . }
+          - { service: fraud-service,        dockerfile: services/fraud-service/Dockerfile,        context: . }
+          - { service: document-service,     dockerfile: services/document-service/Dockerfile,     context: . }
+          - { service: agent-service,        dockerfile: services/agent-service/Dockerfile,        context: services/agent-service }
+          - { service: frontend,             dockerfile: frontend/Dockerfile,                      context: frontend }
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Work out image name and tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/insureflow-${{ matrix.service }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=ref,event=pr
+
+      - name: Build (and push unless this is a pull request)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
